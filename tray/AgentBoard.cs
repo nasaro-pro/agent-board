@@ -1,0 +1,613 @@
+// AgentBoard.exe: the taskbar part of agent-board (Windows 10/11, .NET Framework 4.6.2+, WebView2).
+//
+// - A notification-area icon and a taskbar button (pin it). Clicking either opens the board above it;
+//   clicking anywhere else, Esc, or the button again closes it (the window goes back to the taskbar).
+// - Both carry the state: amber with a number when agents wait for you, blue with a number while
+//   agents work, grey when all rest, red "!" when the local server does not answer.
+// - Notifications (an agent waits for you, an agent finished) come from the server's /api/tray.
+// - The board itself is server.mjs's page (http://127.0.0.1:<port>/) in a WebView2. The page asks this
+//   host to bring a window forward ({type:"focus",pid}) or to close ({type:"hide"}).
+// - Starts the server when it does not answer. Size is kept in %LOCALAPPDATA%\AgentBoard\window.json.
+//
+// Written for the C# 5 compiler that ships with Windows (csc.exe of .NET Framework); see build.ps1.
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.IO;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+namespace AgentBoard
+{
+    static class Program
+    {
+        public static readonly int ShowMessage = Native.RegisterWindowMessage("AgentBoard.Show");
+
+        [STAThread]
+        static void Main(string[] args)
+        {
+            bool background = Array.IndexOf(args, "--background") >= 0;
+            bool created;
+            using (var mutex = new Mutex(true, "Local\\AgentBoard.Tray", out created))
+            {
+                if (!created)
+                {
+                    // Already running: a second start (Start menu, shortcut) opens the board, a background start does nothing.
+                    if (!background)
+                    {
+                        Native.AllowSetForegroundWindow(-1);
+                        Native.PostMessage((IntPtr)0xffff, ShowMessage, IntPtr.Zero, IntPtr.Zero);
+                    }
+                    return;
+                }
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+                Application.ThreadException += delegate(object s, ThreadExceptionEventArgs e) { Log("ui error: " + e.Exception); };
+                AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e) { Log("fatal: " + e.ExceptionObject); };
+                Log("start" + (background ? " (background)" : ""));
+                Application.Run(new BoardForm(!background));
+                Log("exit");
+            }
+        }
+
+        /// %LOCALAPPDATA%\AgentBoard\tray.log, the last 200 lines.
+        public static void Log(string line)
+        {
+            try
+            {
+                string f = Path.Combine(Config.Dir, "tray.log");
+                var lines = new List<string>(File.Exists(f) ? File.ReadAllLines(f, Encoding.UTF8) : new string[0]);
+                lines.Add(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + line);
+                if (lines.Count > 200) lines.RemoveRange(0, lines.Count - 200);
+                File.WriteAllLines(f, lines.ToArray(), Encoding.UTF8);
+            }
+            catch { }
+        }
+    }
+
+    class Config
+    {
+        public string Root = "";
+        public int Port = 47393;
+        public string Node = "node";
+
+        public static string Dir
+        {
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentBoard"); }
+        }
+
+        public static Config Load()
+        {
+            var c = new Config();
+            try
+            {
+                var d = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(Path.Combine(Dir, "config.json"), Encoding.UTF8));
+                object v;
+                if (d.TryGetValue("root", out v) && v != null) c.Root = v.ToString();
+                if (d.TryGetValue("port", out v) && v != null) c.Port = Convert.ToInt32(v);
+                if (d.TryGetValue("node", out v) && v != null && v.ToString().Length > 0) c.Node = v.ToString();
+            }
+            catch { }
+            return c;
+        }
+    }
+
+    class BoardForm : Form
+    {
+        const int WM_SYSCOMMAND = 0x0112, SC_MINIMIZE = 0xF020, SC_RESTORE = 0xF120, WM_NCHITTEST = 0x84, HTCLIENT = 1;
+        static readonly int TaskbarCreated = Native.RegisterWindowMessage("TaskbarButtonCreated");
+
+        readonly Config cfg = Config.Load();
+        readonly JavaScriptSerializer json = new JavaScriptSerializer();
+        readonly WebView2 web = new WebView2();
+        readonly NotifyIcon tray = new NotifyIcon();
+        readonly System.Windows.Forms.Timer poll = new System.Windows.Forms.Timer();
+        readonly bool dark = Native.AppsUseDarkTheme();
+        Native.ITaskbarList3 taskbar;
+        Size logicalSize;
+        int seq = -1, failures;
+        bool polling, webReady, openAtStart, exiting;
+        string badge = "";
+        IntPtr trayIconHandle = IntPtr.Zero, overlayHandle = IntPtr.Zero;
+        DateTime hiddenAt = DateTime.MinValue, startedServerAt = DateTime.MinValue;
+        Point lastAnchor;
+        bool lastFromTray = true;
+
+        public BoardForm(bool show)
+        {
+            openAtStart = show;
+            Text = "에이전트 현황";
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = true;
+            StartPosition = FormStartPosition.Manual;
+            BackColor = dark ? Color.FromArgb(32, 32, 32) : Color.FromArgb(243, 243, 243);
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            logicalSize = LoadSize();
+            WindowState = FormWindowState.Minimized;   // lives in the taskbar from the start
+            web.Dock = DockStyle.Fill;
+            web.DefaultBackgroundColor = BackColor;
+            Controls.Add(web);
+
+            tray.Icon = Icon;
+            tray.Text = "에이전트 현황";
+            tray.Visible = true;
+            tray.MouseClick += OnTrayClick;
+            tray.BalloonTipClicked += delegate { ShowBoard(TrayAnchor(), true); };
+            var menu = new ContextMenuStrip();
+            menu.Items.Add("열기", null, delegate { ShowBoard(TrayAnchor(), true); });
+            menu.Items.Add("새로 고침", null, delegate { if (webReady) web.CoreWebView2.Reload(); Poll(); });
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("끝내기", null, delegate { exiting = true; tray.Visible = false; Application.Exit(); });
+            tray.ContextMenuStrip = menu;
+
+            poll.Interval = 5000;
+            poll.Tick += delegate { Poll(); };
+            Deactivate += delegate { if (WindowState == FormWindowState.Normal) HideBoard(); };
+            ResizeEnd += delegate { SaveSize(); };
+            Load += OnLoad;
+            FormClosing += delegate(object s, FormClosingEventArgs e)
+            {
+                // "창 닫기" on the taskbar button or Alt+F4 puts the board away; only 끝내기 (tray menu) quits
+                if (!exiting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; HideBoard(); return; }
+                Program.Log("closing: " + e.CloseReason);
+            };
+            FormClosed += delegate { tray.Visible = false; };
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.Style |= 0x00020000 | 0x00080000;   // WS_MINIMIZEBOX | WS_SYSMENU: the taskbar button can minimise and restore it
+                cp.ClassStyle |= 0x00020000;           // CS_DROPSHADOW
+                return cp;
+            }
+        }
+
+        async void OnLoad(object sender, EventArgs e)
+        {
+            float scale = DpiScale;
+            Padding = new Padding((int)(6 * scale), (int)(6 * scale), (int)(6 * scale), 0);   // edges to resize by
+            Native.RoundCorners(Handle);
+            InitTaskbar();
+            EnsureServer(false);
+            poll.Start();
+            Poll();
+            try { await InitWeb(); } catch (Exception ex) { tray.ShowBalloonTip(8000, "에이전트 현황", "화면을 띄우지 못했어요 (WebView2): " + ex.Message, ToolTipIcon.Error); }
+            if (openAtStart) ShowBoard(TrayAnchor(), true);
+        }
+
+        float DpiScale { get { return Native.DpiOf(Handle) / 96f; } }
+
+        // ---------- web page ----------
+        async Task InitWeb()
+        {
+            var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Config.Dir, "WebView2"));
+            await web.EnsureCoreWebView2Async(env);
+            var s = web.CoreWebView2.Settings;
+            s.AreDefaultContextMenusEnabled = false;
+            s.IsZoomControlEnabled = false;
+            s.IsStatusBarEnabled = false;
+            s.AreDevToolsEnabled = false;
+            web.CoreWebView2.WebMessageReceived += OnWebMessage;
+            web.CoreWebView2.NewWindowRequested += delegate(object o, CoreWebView2NewWindowRequestedEventArgs a) { a.Handled = true; };
+            web.CoreWebView2.NavigationCompleted += delegate(object o, CoreWebView2NavigationCompletedEventArgs a)
+            {
+                if (!a.IsSuccess) { var t = new System.Windows.Forms.Timer { Interval = 2500 }; t.Tick += delegate { t.Dispose(); Navigate(); }; t.Start(); }
+            };
+            webReady = true;
+            Navigate();
+        }
+
+        void Navigate()
+        {
+            if (webReady) web.CoreWebView2.Navigate("http://127.0.0.1:" + cfg.Port + "/");
+        }
+
+        void OnWebMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            try
+            {
+                var d = json.Deserialize<Dictionary<string, object>>(e.WebMessageAsJson);
+                object type;
+                if (!d.TryGetValue("type", out type)) return;
+                if ("hide".Equals(type)) HideBoard();
+                else if ("focus".Equals(type)) { object pid; if (d.TryGetValue("pid", out pid)) FocusProcess(Convert.ToInt32(pid)); }
+            }
+            catch { }
+        }
+
+        void FocusProcess(int pid)
+        {
+            try
+            {
+                IntPtr h = Process.GetProcessById(pid).MainWindowHandle;
+                if (h == IntPtr.Zero) return;
+                if (Native.IsIconic(h)) Native.ShowWindow(h, 9);   // SW_RESTORE
+                Native.SetForegroundWindow(h);                     // allowed: the person just clicked in this window
+                hiddenAt = DateTime.Now;
+                Native.ShowWindow(Handle, 7);                      // SW_SHOWMINNOACTIVE: out of the way, without taking focus back
+                TopMost = false;
+            }
+            catch { }
+        }
+
+        // ---------- showing and hiding ----------
+        void OnTrayClick(object sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            // A click on the icon first takes focus from an open board (which then hides): that click means "close".
+            if ((DateTime.Now - hiddenAt).TotalMilliseconds < 400) return;
+            if (WindowState == FormWindowState.Normal) HideBoard();
+            else ShowBoard(Cursor.Position, true);
+        }
+
+        Point TrayAnchor()
+        {
+            var wa = Screen.PrimaryScreen.WorkingArea;
+            return new Point(wa.Right - 16, wa.Bottom);
+        }
+
+        Rectangle Placement(Point anchor, bool fromTray)
+        {
+            var sc = Screen.FromPoint(anchor);
+            Rectangle wa = sc.WorkingArea, b = sc.Bounds;
+            float s = Native.DpiOfPoint(anchor) / 96f;
+            int gap = (int)(10 * s);
+            int w = Math.Min((int)(logicalSize.Width * s), wa.Width - 2 * gap);
+            int h = Math.Min((int)(logicalSize.Height * s), wa.Height - 2 * gap);
+            int x = fromTray ? anchor.X - w + (int)(28 * s) : anchor.X - w / 2;
+            int y = wa.Bottom - h - gap;                              // taskbar at the bottom (usual)
+            if (wa.Top > b.Top) y = wa.Top + gap;                     // taskbar at the top
+            if (wa.Left > b.Left) x = wa.Left + gap;                  // on the left
+            else if (wa.Right < b.Right) x = wa.Right - w - gap;      // on the right
+            x = Math.Max(wa.Left + gap, Math.Min(x, wa.Right - w - gap));
+            return new Rectangle(x, y, w, h);
+        }
+
+        void ShowBoard(Point anchor, bool fromTray)
+        {
+            lastAnchor = anchor;
+            lastFromTray = fromTray;
+            var r = Placement(anchor, fromTray);
+            if (WindowState == FormWindowState.Minimized)
+            {
+                Native.SetNormalBounds(Handle, r);
+                Native.ShowWindow(Handle, 9);   // SW_RESTORE
+            }
+            else Bounds = r;
+            TopMost = true;
+            Activate();
+            Native.SetForegroundWindow(Handle);
+            if (webReady) { web.Focus(); try { web.CoreWebView2.PostWebMessageAsString("shown"); } catch { } }
+        }
+
+        void HideBoard()
+        {
+            if (WindowState == FormWindowState.Minimized) return;
+            hiddenAt = DateTime.Now;
+            TopMost = false;
+            WindowState = FormWindowState.Minimized;
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == Program.ShowMessage)
+            {
+                if (WindowState == FormWindowState.Normal) HideBoard(); else ShowBoard(Cursor.Position, false);
+                return;
+            }
+            if (m.Msg == TaskbarCreated) { InitTaskbar(); ApplyBadge(true); }
+            if (m.Msg == WM_SYSCOMMAND)
+            {
+                int cmd = m.WParam.ToInt32() & 0xFFF0;
+                if (cmd == SC_RESTORE && WindowState == FormWindowState.Minimized)
+                {
+                    // The taskbar button: a click right after the board hid itself (it lost focus to that click) means "close".
+                    if ((DateTime.Now - hiddenAt).TotalMilliseconds < 400) return;
+                    var anchor = Cursor.Position;
+                    Native.SetNormalBounds(Handle, Placement(anchor, false));
+                    base.WndProc(ref m);
+                    TopMost = true;
+                    if (webReady) { try { web.CoreWebView2.PostWebMessageAsString("shown"); } catch { } }
+                    return;
+                }
+                if (cmd == SC_MINIMIZE) { hiddenAt = DateTime.Now; TopMost = false; }
+            }
+            if (m.Msg == WM_NCHITTEST)
+            {
+                base.WndProc(ref m);
+                if (m.Result.ToInt32() == HTCLIENT) m.Result = (IntPtr)HitTest(PointToClient(Cursor.Position));
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        int HitTest(Point p)
+        {
+            int e = Math.Max(4, Padding.Left);
+            bool left = p.X < e, right = p.X >= ClientSize.Width - e, top = p.Y < e;
+            if (top && left) return 13;      // HTTOPLEFT
+            if (top && right) return 14;     // HTTOPRIGHT
+            if (top) return 12;              // HTTOP
+            if (left) return 10;             // HTLEFT
+            if (right) return 11;            // HTRIGHT
+            return HTCLIENT;
+        }
+
+        // ---------- size ----------
+        Size LoadSize()
+        {
+            try
+            {
+                var d = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(Path.Combine(Config.Dir, "window.json")));
+                return new Size(Math.Max(340, Convert.ToInt32(d["width"])), Math.Max(380, Convert.ToInt32(d["height"])));
+            }
+            catch
+            {
+                var wa = Screen.PrimaryScreen.WorkingArea;
+                float s = Native.DpiOfPoint(new Point(wa.Left + 1, wa.Top + 1)) / 96f;
+                return new Size(430, (int)(wa.Height * 0.7 / s));
+            }
+        }
+
+        void SaveSize()
+        {
+            if (WindowState != FormWindowState.Normal) return;
+            float s = DpiScale;
+            logicalSize = new Size((int)(Width / s), (int)(Height / s));
+            try { File.WriteAllText(Path.Combine(Config.Dir, "window.json"), "{\"width\":" + logicalSize.Width + ",\"height\":" + logicalSize.Height + "}"); } catch { }
+            // keep it standing on the taskbar after a resize from the top
+            var r = Placement(new Point(Left + Width / 2, Bottom), false);
+            Bounds = new Rectangle(Left, r.Top, Width, Height);
+        }
+
+        // ---------- server ----------
+        void EnsureServer(bool force)
+        {
+            if (!force && (DateTime.Now - startedServerAt).TotalSeconds < 60) return;
+            if (cfg.Root.Length == 0 || !File.Exists(Path.Combine(cfg.Root, "server.mjs"))) return;
+            startedServerAt = DateTime.Now;
+            try
+            {
+                var psi = new ProcessStartInfo(cfg.Node, "--no-warnings \"" + Path.Combine(cfg.Root, "server.mjs") + "\"");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.WindowStyle = ProcessWindowStyle.Hidden;
+                psi.WorkingDirectory = cfg.Root;
+                psi.EnvironmentVariables["AGENT_BOARD_PORT"] = cfg.Port.ToString();
+                Process.Start(psi);   // a second copy exits by itself when one already answers
+            }
+            catch { }
+        }
+
+        string Get(string path)
+        {
+            var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + cfg.Port + path);
+            req.Proxy = null;
+            req.Timeout = 10000;
+            using (var res = (HttpWebResponse)req.GetResponse())
+            using (var rd = new StreamReader(res.GetResponseStream(), Encoding.UTF8))
+                return rd.ReadToEnd();
+        }
+
+        async void Poll()
+        {
+            if (polling) return;
+            polling = true;
+            try
+            {
+                int since = seq;
+                string body = await Task.Run(() => Get("/api/tray?since=" + since));
+                var d = json.Deserialize<Dictionary<string, object>>(body);
+                failures = 0;
+                int working = Convert.ToInt32(d["working"]), attention = Convert.ToInt32(d["attention"]);
+                string tip = d["tooltip"] as string ?? "에이전트 현황";
+                SetBadge(attention > 0 ? "a" + attention : working > 0 ? "w" + working : "idle");
+                tray.Text = tip.Length > 127 ? tip.Substring(0, 126) + "…" : tip;
+                var events = d["events"] as ArrayList;
+                if (seq >= 0 && events != null && events.Count > 0)
+                {
+                    var last = events[events.Count - 1] as Dictionary<string, object>;
+                    string title = Convert.ToString(last["title"]);
+                    string text = Convert.ToString(last["body"]);
+                    if (events.Count > 1) text += " (외 " + (events.Count - 1) + "개)";
+                    tray.ShowBalloonTip(6000, title, text.Length > 0 ? text : title, "attention".Equals(last["kind"]) ? ToolTipIcon.Warning : ToolTipIcon.Info);
+                }
+                seq = Convert.ToInt32(d["seq"]);
+            }
+            catch
+            {
+                failures++;
+                if (failures >= 2) { SetBadge("error"); EnsureServer(false); }
+            }
+            finally { polling = false; }
+        }
+
+        // ---------- icon and badge ----------
+        void InitTaskbar()
+        {
+            try { taskbar = (Native.ITaskbarList3)new Native.TaskbarList(); taskbar.HrInit(); } catch { taskbar = null; }
+        }
+
+        void SetBadge(string state)
+        {
+            if (state == badge) return;
+            badge = state;
+            ApplyBadge(false);
+        }
+
+        void ApplyBadge(bool overlayOnly)
+        {
+            Color c; string text;
+            if (badge == "error") { c = Color.FromArgb(220, 38, 38); text = "!"; }
+            else if (badge.StartsWith("a")) { c = Color.FromArgb(217, 119, 6); text = badge.Substring(1); }
+            else if (badge.StartsWith("w")) { c = Color.FromArgb(37, 99, 235); text = badge.Substring(1); }
+            else { c = Color.FromArgb(107, 114, 128); text = ""; }
+            if (text.Length > 2) text = "99";
+            if (!overlayOnly)
+            {
+                IntPtr old = trayIconHandle;
+                trayIconHandle = Draw(32, c, text, true);
+                tray.Icon = Icon.FromHandle(trayIconHandle);
+                if (old != IntPtr.Zero) Native.DestroyIcon(old);
+            }
+            if (taskbar == null) return;
+            IntPtr oldOverlay = overlayHandle;
+            overlayHandle = text.Length > 0 ? Draw(32, c, text, false) : IntPtr.Zero;
+            try { taskbar.SetOverlayIcon(Handle, overlayHandle, text.Length > 0 ? (badge.StartsWith("a") ? "내 차례 " : badge == "error" ? "연결 안 됨" : "작업 중 ") + text : ""); } catch { }
+            if (oldOverlay != IntPtr.Zero) Native.DestroyIcon(oldOverlay);
+        }
+
+        /// The tray icon: a rounded square in the state's colour with the count (or a pulse line).
+        /// The overlay: a round badge with the count.
+        static IntPtr Draw(int size, Color c, string text, bool square)
+        {
+            using (var bmp = new Bitmap(size, size))
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                g.Clear(Color.Transparent);
+                using (var brush = new SolidBrush(c))
+                {
+                    if (square)
+                    {
+                        using (var path = Rounded(new RectangleF(1, 1, size - 2, size - 2), size * 0.26f)) g.FillPath(brush, path);
+                    }
+                    else g.FillEllipse(brush, 0, 0, size - 1, size - 1);
+                }
+                if (text.Length > 0)
+                {
+                    float fs = text.Length == 1 ? size * 0.62f : size * 0.48f;
+                    using (var f = new Font("Segoe UI", fs, FontStyle.Bold, GraphicsUnit.Pixel))
+                    using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                        g.DrawString(text, f, Brushes.White, new RectangleF(0, size * 0.02f, size, size), sf);
+                }
+                else
+                {
+                    float u = size / 32f;
+                    using (var pen = new Pen(Color.White, 2.6f * u) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
+                        g.DrawLines(pen, new[] { new PointF(6 * u, 17 * u), new PointF(11 * u, 17 * u), new PointF(14 * u, 9 * u), new PointF(18 * u, 24 * u), new PointF(21 * u, 15 * u), new PointF(26 * u, 15 * u) });
+                }
+                return bmp.GetHicon();
+            }
+        }
+
+        static GraphicsPath Rounded(RectangleF r, float rad)
+        {
+            var p = new GraphicsPath();
+            float d = rad * 2;
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+    }
+
+    static class Native
+    {
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int RegisterWindowMessage(string name);
+        [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr w, IntPtr l);
+        [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int pid);
+        [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int cmd);
+        [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h);
+        [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
+        [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr mon, int type, out uint x, out uint y);
+        [DllImport("user32.dll")] static extern bool GetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT wp);
+        [DllImport("user32.dll")] static extern bool SetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT wp);
+        [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hWnd, int attr, ref int value, int size);
+
+        [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+        [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
+        [StructLayout(LayoutKind.Sequential)] struct WINDOWPLACEMENT { public int length, flags, showCmd; public POINT min, max; public RECT normal; }
+
+        public static uint DpiOf(IntPtr h) { try { uint d = GetDpiForWindow(h); return d == 0 ? 96 : d; } catch { return 96; } }
+
+        public static uint DpiOfPoint(Point p)
+        {
+            try
+            {
+                uint x, y;
+                var pt = new POINT { X = p.X, Y = p.Y };
+                if (GetDpiForMonitor(MonitorFromPoint(pt, 2), 0, out x, out y) == 0) return x;
+            }
+            catch { }
+            return 96;
+        }
+
+        /// Where a minimised window comes back to. Placement uses workspace coordinates (screen minus the
+        /// primary work area's offset, which is not zero when the taskbar sits at the top or left).
+        public static void SetNormalBounds(IntPtr h, Rectangle r)
+        {
+            var wp = new WINDOWPLACEMENT();
+            wp.length = Marshal.SizeOf(typeof(WINDOWPLACEMENT));
+            if (!GetWindowPlacement(h, ref wp)) return;
+            var off = Screen.PrimaryScreen.WorkingArea.Location;
+            wp.normal = new RECT { Left = r.Left - off.X, Top = r.Top - off.Y, Right = r.Right - off.X, Bottom = r.Bottom - off.Y };
+            SetWindowPlacement(h, ref wp);
+        }
+
+        public static void RoundCorners(IntPtr h)
+        {
+            try { int round = 2; DwmSetWindowAttribute(h, 33, ref round, 4); } catch { }   // DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND (Windows 11)
+        }
+
+        public static bool AppsUseDarkTheme()
+        {
+            try
+            {
+                using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+                {
+                    object v = k == null ? null : k.GetValue("AppsUseLightTheme");
+                    return v is int && (int)v == 0;
+                }
+            }
+            catch { return false; }
+        }
+
+        [ComImport, Guid("ea1afb91-9e28-4b86-90e9-9e9f8a5eefaf"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        public interface ITaskbarList3
+        {
+            void HrInit();
+            void AddTab(IntPtr hwnd);
+            void DeleteTab(IntPtr hwnd);
+            void ActivateTab(IntPtr hwnd);
+            void SetActiveAlt(IntPtr hwnd);
+            void MarkFullscreenWindow(IntPtr hwnd, [MarshalAs(UnmanagedType.Bool)] bool fullscreen);
+            void SetProgressValue(IntPtr hwnd, ulong done, ulong total);
+            void SetProgressState(IntPtr hwnd, int flags);
+            void RegisterTab(IntPtr tab, IntPtr mdi);
+            void UnregisterTab(IntPtr tab);
+            void SetTabOrder(IntPtr tab, IntPtr before);
+            void SetTabActive(IntPtr tab, IntPtr mdi, uint reserved);
+            void ThumbBarAddButtons(IntPtr hwnd, uint count, IntPtr buttons);
+            void ThumbBarUpdateButtons(IntPtr hwnd, uint count, IntPtr buttons);
+            void ThumbBarSetImageList(IntPtr hwnd, IntPtr images);
+            void SetOverlayIcon(IntPtr hwnd, IntPtr icon, [MarshalAs(UnmanagedType.LPWStr)] string description);
+            void SetThumbnailTooltip(IntPtr hwnd, [MarshalAs(UnmanagedType.LPWStr)] string tip);
+            void SetThumbnailClip(IntPtr hwnd, IntPtr clip);
+        }
+
+        [ComImport, Guid("56FDF344-FD6D-11d0-958A-006097C9A090"), ClassInterface(ClassInterfaceType.None)]
+        public class TaskbarList { }
+    }
+}

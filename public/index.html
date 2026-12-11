@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>에이전트 현황</title>
+    <link rel="stylesheet" href="./app.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="top">
+        <div class="bar">
+          <h1>에이전트 현황</h1>
+          <div class="pills" id="pills"></div>
+          <button class="icon-btn" id="refresh" title="지금 새로 고침" aria-label="새로 고침"></button>
+          <button class="icon-btn" id="more" title="알림 · 보기 설정" aria-label="설정" aria-haspopup="menu"></button>
+          <button class="icon-btn" id="close" title="닫기 (Esc)" aria-label="닫기"></button>
+        </div>
+        <div class="chips" id="pcs" hidden></div>
+        <nav class="tabs" id="tabs" role="tablist"></nav>
+      </header>
+      <main id="main" aria-live="polite"></main>
+      <footer class="strip" id="strip" title="구독 한도 사용률 · 누르면 사용량 탭"></footer>
+      <div class="toast" id="toast" role="status" hidden></div>
+    </div>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

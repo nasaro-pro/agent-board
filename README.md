@@ -1,0 +1,181 @@
+# agent-board
+
+[한국어](#한국어) · [English](#english)
+
+---
+
+## 한국어
+
+Windows 작업 표시줄에서 **지금 어떤 AI 에이전트가 무엇을 하고 있는지** 한눈에 보는 프로그램입니다. Claude Code, Codex, Copilot CLI, Gemini CLI, OpenCode, Orca, VS Code·Cursor·Antigravity 같은 에디터, Claude 앱 같은 채팅 앱까지 한곳에 모읍니다.
+
+- **작업 표시줄 버튼과 트레이 아이콘**: 누르면 바로 위로 현황판이 열리고, 바깥을 누르거나 Esc를 누르면 닫힙니다. 가장자리를 끌어 크기를 바꾸면 다음에도 그 크기로 열립니다.
+- **색과 숫자 배지**: 주황이면 내 차례(승인이나 답을 기다림)가 그 개수만큼 있다는 뜻이고, 파랑이면 작업 중인 에이전트 수입니다. 모두 쉬면 회색, 로컬 서버가 응답하지 않으면 빨간 `!`입니다.
+- **알림**: 에이전트가 내 답을 기다리거나 작업을 끝내면 Windows 알림으로 알려 줍니다(설정 ⋯에서 끌 수 있음).
+
+### 현황판
+
+| 탭 | 보여 주는 것 |
+|---|---|
+| **작업** (파랑) | 세션을 상태별로 보여 줍니다: **작업 중 · 내 차례 · 쉬는 중**(답은 끝났고 창은 열림) · **닫힘**(오늘 또는 최근 1~24시간). 줄마다 제목, 모델, 계정, 시작 위치(Orca 채팅, 터미널, VS Code 확장, 자동 실행…), 폴더가 나옵니다. 누르면 마지막 답변, 토큰, 시각이 펼쳐집니다. → 를 누르면 그 세션으로 이동합니다(Orca는 그 터미널이나 작업 공간, 다른 앱은 그 창). |
+| **앱** (보라) | 지금 켜져 있는 AI 앱과 에이전트 CLI입니다. 창 수와 열린 세션 수를 보여 주고, `앞으로` 버튼으로 창을 불러옵니다. |
+| **자동화** (초록) | Orca 자동화·봇, 작업 스케줄러 작업, (허브가 있으면) 위키 정리입니다. 상태, 일정, 다음·마지막 실행을 보여 주고 `켜기` · `끄기` · `지금 실행`을 할 수 있습니다(끄기와 실행은 한 번 더 눌러 확인). |
+| **사용량** (청록) | 구독 한도 사용률을 막대로 보여 줍니다(5시간·주간 등 한도별, 초기화 시각 포함). 맨 아래 띠에는 AI마다 한 줄로 늘 보입니다. 값을 읽을 수 없는 AI는 `--`입니다. |
+
+#### 상태와 한도를 아는 방법
+
+| 대상 | 방법 |
+|---|---|
+| Orca 안 에이전트 | `orca agent list`(정확한 상태), Orca 세션 DB(어느 세션인지, 읽기만) |
+| Claude Code | `~/.claude/projects/**.jsonl` 기록과 `<설정 폴더>/sessions/<pid>.json`(열린 세션, 계정) |
+| Codex · Copilot CLI · Gemini CLI | 각 세션 파일(`~/.codex/sessions`, `~/.copilot/session-state`, `~/.gemini/tmp`) |
+| OpenCode | `~/.local/share/opencode/opencode.db`(읽기만) |
+| 앱 | 프로세스 목록(15초마다) |
+| Claude 한도 | Claude Code 상태줄 입력의 `rate_limits`입니다. 서버가 상태줄 명령이 있는 Claude 설정을 찾아 그 명령을 `claude-statusline.mjs`로 감쌉니다. 원래 명령은 그대로 실행되고, 상태줄이 없는 설정은 건드리지 않습니다(그때 Claude 한도는 `--`). 상태줄은 터미널 화면에만 있어서, Claude Code를 터미널에서 한 번은 써야 값이 들어옵니다. |
+| Codex · Copilot 한도 | 세션 파일에 남은 `rate_limits` · `quotaSnapshots` |
+| Gemini · Antigravity · Cursor · OpenCode · ChatGPT · Microsoft Copilot 한도 | PC에 남지 않아 `--`로 표시합니다(로그인 정보로 회사 서버에 묻지 않습니다). |
+
+Orca 밖 CLI의 승인 대기는 정확히 알 수 없습니다. 도구를 부른 뒤 2분 넘게 기록이 멈추면 "쉬는 중"으로 바뀌고 "승인 대기일 수 있음"이 붙습니다.
+
+### 필요한 것
+
+- Windows 10/11
+- [Node.js](https://nodejs.org/) 22.5 이상(`node`가 PATH에 있어야 함)
+- WebView2 Runtime(Windows 11에는 들어 있음. Windows 10은 [여기](https://developer.microsoft.com/microsoft-edge/webview2/)에서 설치)
+- .NET Framework 4.6.2 이상(Windows에 들어 있음)
+- 처음 설치할 때 인터넷: WebView2 SDK DLL을 nuget.org에서 한 번 받습니다(SHA-256 확인).
+
+### 설치
+
+```powershell
+git clone https://github.com/nasaro-pro/agent-board "$env:USERPROFILE\agent-board"
+powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\agent-board\install.ps1"
+```
+
+설치 스크립트가 하는 일:
+
+1. 작업 표시줄 프로그램을 `%LOCALAPPDATA%\AgentBoard`에 빌드합니다.
+2. 로그온 때 시작하도록 작업 스케줄러에 `AgentBoard`를 등록합니다(로컬 서버 `127.0.0.1:47393`은 이 프로그램이 띄웁니다).
+3. 시작 메뉴에 "Agent Board" 바로 가기를 만듭니다.
+4. 지금 실행하고, 트레이 아이콘을 시계 옆에 꺼내 두고, 작업 표시줄 고정을 시도합니다. Windows는 프로그램이 스스로 고정하는 공식 방법을 막아 두었습니다. 고정이 안 되면 작업 표시줄의 AgentBoard 버튼을 오른쪽 클릭 → **작업 표시줄에 고정**을 누르세요.
+
+다시 실행해도 안전합니다(업데이트할 때도 같은 명령). 고정을 시도하지 않으려면 `-NoPin`을 붙이세요.
+
+### llm-wiki와 함께 쓰기 (여러 PC)
+
+[llm-wiki](https://github.com/nasaro-pro/llm-wiki)가 설치된 PC(`~/.agents`)에서는 자동으로 켜집니다.
+
+- 각 PC의 현황을 비공개 저장소의 `live/<PC>.json`으로 올리고, 다른 PC의 현황도 함께 보여 줍니다(동기화 때문에 3~10분 늦습니다). PC 칩으로 골라 봅니다.
+- 다른 PC의 자동화도 켜고 끄거나 실행할 수 있습니다. 요청은 `live/commands/<PC>/`로 올라가고 그 PC가 다음 동기화 때 실행합니다.
+- 자동화 탭에 위키 정리와 허브 작업(`AI-Agents-*`)이 나오고, 세션 제목은 llm-wiki 기록을 씁니다. Cursor, VS Code Copilot, Antigravity 대화도 llm-wiki가 기록한 것으로 보여 줍니다.
+
+허브 위치는 `AGENT_BOARD_HUB`(또는 `AI_HUB_DIR`) 환경 변수로 바꿀 수 있고, `AGENT_BOARD_HUB=none`이면 쓰지 않습니다. 각 PC에 설치는 따로 해야 합니다.
+
+### 저장하거나 올리는 것
+
+- 이 PC에만: `state/`(허브가 있으면 허브의 `state/`) 안의 한도 기록, 알림 설정, 요청 처리 기록, 그리고 `%LOCALAPPDATA%\AgentBoard`(창 크기, WebView2 데이터).
+- 허브가 있을 때만 비공개 저장소로: 세션 제목, 마지막 답변 앞부분(240자, 비밀값 가림), 폴더, 모델, 계정 이름(이메일은 `ab***@도메인`), 앱 이름과 개수, 한도, 자동화 상태. 명령줄, 창 제목, 프로세스 번호는 올리지 않습니다.
+- 서버는 `127.0.0.1`에서만 열립니다. 바꾸는 요청은 JSON 본문과 `X-Agent-Board` 헤더가 있어야 해서 다른 웹페이지가 보낼 수 없습니다.
+
+### 제거
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\agent-board\uninstall.ps1"
+```
+
+프로그램과 서버를 멈추고, 작업 스케줄러 항목과 바로 가기를 지우고, 감쌌던 Claude 상태줄 명령을 원래대로 되돌리고, `%LOCALAPPDATA%\AgentBoard`를 지웁니다. 작업 표시줄 고정은 직접 풀어 주세요.
+
+### 문제 해결
+
+- 아이콘이 빨간 `!`: 서버가 응답하지 않는 상태입니다. `logs/agent-board.log`(허브가 있으면 허브의 `logs/`)를 보세요. 프로그램이 1분마다 서버를 다시 띄웁니다.
+- 프로그램 로그: `%LOCALAPPDATA%\AgentBoard\tray.log`
+- 브라우저로 보기: <http://127.0.0.1:47393>
+- 포트 바꾸기: `install.ps1 -Port 47400`(서버는 `AGENT_BOARD_PORT` 환경 변수)
+
+### 구성
+
+| 파일 | 하는 일 |
+|---|---|
+| `server.mjs` | 로컬 서버: 현황판 화면과 `/api/*` |
+| `lib/live.mjs` | 이 PC의 스냅숏, 허브 게시, PC 사이 요청 |
+| `lib/transcripts.mjs` | 세션 파일을 새로 붙은 부분만 읽기: 모델, 시작 위치, 상태, 날짜별 토큰, 한도 |
+| `lib/orca.mjs` · `apps.mjs` · `usage.mjs` · `automations.mjs` · `events.mjs` | Orca, 실행 중인 앱, 한도, 자동화, 알림 |
+| `lib/statusline.mjs` · `claude-statusline.mjs` | Claude 상태줄 감싸기와 한도 기록 |
+| `public/` | 현황판 화면(HTML·CSS·JS, 빌드 없음) |
+| `tray/AgentBoard.cs` · `tray/build.ps1` | 작업 표시줄 프로그램(C#, WebView2)과 빌드 |
+| `install.ps1` · `uninstall.ps1` | 설치와 제거 |
+
+로고(`public/logos/`)는 [simple-icons](https://simpleicons.org)(CC0 1.0)이고 상표는 각 회사의 것입니다. 나머지는 글자 표시입니다.
+
+---
+
+## English
+
+See **what every AI agent is doing right now** from the Windows taskbar: Claude Code, Codex, Copilot CLI, Gemini CLI, OpenCode, Orca, editors (VS Code, Cursor, Antigravity) and chat apps (the Claude app and others), in one place.
+
+- **A taskbar button and a tray icon.** Click either and the board opens right above it. Click anywhere else or press Esc to close it. Resize it by its edges, and it keeps that size.
+- **Colour and count badge.** Amber with a number means that many agents wait for you (approval or an answer). Blue with a number counts the agents working. Grey means all rest, and a red `!` means the local server does not answer.
+- **Notifications** when an agent waits for you or finishes (turn them off in ⋯).
+
+### The board
+
+| Tab | Shows |
+|---|---|
+| **Work** (blue) | Sessions by state: **working · your turn · idle** (answered, still open) · **closed** (today or the last 1–24 h). Each row has the title, model, account, where it started (Orca chat, terminal, VS Code extension, automated run…) and the folder. Click a row for the last reply, tokens and times; the → button jumps there (the Orca terminal or workspace, or the app's window). |
+| **Apps** (violet) | AI apps and agent CLIs running now, with windows and open sessions, and a button to bring each one forward. |
+| **Automations** (green) | Orca automations and bots, scheduled tasks, and (with a hub) the wiki ingest. Each shows its state, schedule, and next and last run, with on / off / run now (off and run ask for a second click). |
+| **Usage** (cyan) | Subscription limit bars per window (5-hour, weekly…) with reset times. The strip at the bottom always shows one line per AI. AIs whose limits cannot be read show `--`. |
+
+Where it reads things from: Orca's CLI and its session database (read-only); Claude Code's transcripts and `sessions/<pid>.json`; the session files of Codex, Copilot CLI and Gemini CLI; OpenCode's database (read-only); the process list. Claude's limits come from the `rate_limits` Claude Code passes to its status line. The server wraps the status line command of each Claude config that has one with `claude-statusline.mjs`, which records them and still runs the original command. Configs without a status line are left alone, and Claude then shows `--`. Status lines exist only in terminals, so use Claude Code in a terminal once for values to appear. Codex and Copilot limits come from their session files. Other limits are not stored on the PC and show `--`: agent-board never sends your sign-in tokens anywhere.
+
+### Requirements
+
+Windows 10/11; [Node.js](https://nodejs.org/) 22.5+ on PATH; the WebView2 Runtime (built into Windows 11); .NET Framework 4.6.2+ (built into Windows). The first install downloads the WebView2 SDK DLLs once from nuget.org and checks their SHA-256.
+
+### Install
+
+```powershell
+git clone https://github.com/nasaro-pro/agent-board "$env:USERPROFILE\agent-board"
+powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\agent-board\install.ps1"
+```
+
+The installer:
+
+1. builds the taskbar app into `%LOCALAPPDATA%\AgentBoard`;
+2. registers the `AgentBoard` scheduled task, which starts it at logon (the app starts the local server on `127.0.0.1:47393`);
+3. adds a Start menu shortcut;
+4. starts it, keeps its tray icon visible, and tries to pin it to the taskbar. Windows offers programs no official way to pin themselves: if it does not stick, right-click the AgentBoard button on the taskbar → **Pin to taskbar**.
+
+Run it again to update. Add `-NoPin` to skip pinning.
+
+### With llm-wiki (several PCs)
+
+On a PC with [llm-wiki](https://github.com/nasaro-pro/llm-wiki) (`~/.agents`) this turns on by itself:
+
+- Each PC publishes its snapshot to `live/<PC>.json` in your private repository, and the board shows every PC (3–10 minutes behind, as syncing goes).
+- You can switch another PC's automations on or off, or run them; requests travel through `live/commands/<PC>/`.
+- The automations tab adds the wiki ingest and the `AI-Agents-*` tasks.
+- Titles, and Cursor, VS Code Copilot and Antigravity chats, come from llm-wiki's archive.
+
+Set `AGENT_BOARD_HUB` (or `AI_HUB_DIR`) to point elsewhere, or `AGENT_BOARD_HUB=none` to stay local. Install on each PC.
+
+### What it keeps or publishes
+
+- **On this PC only:** limit records, notification settings and request results under `state/` (the hub's `state/` when there is a hub), and `%LOCALAPPDATA%\AgentBoard` (window size, WebView2 data).
+- **To your private repository, only with a hub:** session titles, the start of the last reply (240 characters, secrets masked), folders, models, account names (emails shown as `ab***@domain`), app names and counts, limits, and automation states. Command lines, window titles and process ids are never published.
+- **The server:** it listens on `127.0.0.1` only. Changes need a JSON body and the `X-Agent-Board` header, so other web pages cannot send them.
+
+### Uninstall
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\agent-board\uninstall.ps1"
+```
+
+This stops the app and the server, removes the scheduled task and the shortcut, and restores the Claude status line commands it wrapped. It also deletes `%LOCALAPPDATA%\AgentBoard`. Unpin the taskbar button yourself.
+
+### Troubleshooting
+
+- Red `!` on the icon: the server does not answer. See `logs/agent-board.log` (the hub's `logs/` with a hub). The app restarts the server every minute.
+- App log: `%LOCALAPPDATA%\AgentBoard\tray.log`. In a browser: <http://127.0.0.1:47393>.
+- Another port: `install.ps1 -Port 47400` (the server reads `AGENT_BOARD_PORT`).
+
+Logos in `public/logos/` are from [simple-icons](https://simpleicons.org) (CC0 1.0); the brands belong to their owners. Other agents are drawn as letter marks. MIT License.
