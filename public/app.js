@@ -33,7 +33,6 @@ const APP_BRAND = {
   'grok-cli': 'grok', 'kilo-cli': 'kilo', 'amp-cli': 'amp', cursor: 'cursor', kiro: 'kiro'
 }
 /** The strip and the usage tab, in this order; an AI without a readable limit shows "--". */
-const USAGE_ORDER = [['claude', 'Claude'], ['codex', 'Codex'], ['copilot', 'Copilot'], ['gemini', 'Gemini'], ['antigravity', 'Antigravity'], ['cursor', 'Cursor'], ['opencode', 'OpenCode']]
 const STATES = [
   { id: 'working', label: '작업 중', empty: '지금 작업 중인 에이전트가 없어요' },
   { id: 'attention', label: '내 차례', empty: '승인이나 답을 기다리는 에이전트가 없어요' },
@@ -53,7 +52,8 @@ const main = $('main')
 const state = {
   tab: 'work', pc: 'all', data: null, error: '',
   prefs: { notifyAttention: true, notifyDone: true, notifyOtherPcs: true, closedRange: '24', showAuto: true, tab: 'work' },
-  tabLoaded: false, open: new Set(), more: {}, busy: new Set(), confirm: '', loading: false
+  tabLoaded: false, open: new Set(), more: {}, busy: new Set(), confirm: '', loading: false,
+  convo: new Map(), drafts: {}
 }
 
 // ---------- DOM helpers ----------
@@ -265,7 +265,7 @@ function renderHeader() {
   const counts = {
     work: all.filter((a) => a.state === 'working' || a.state === 'attention').length,
     att: all.filter((a) => a.state === 'attention').length,
-    apps: pcs().reduce((n, p) => n + p.apps.length, 0),
+    apps: pcs().reduce((n, p) => n + p.apps.filter((a) => a.running !== false).length, 0),
     auto: pcs().reduce((n, p) => n + (p.automations?.items || []).filter((a) => a.enabled).length, 0)
   }
   $('tabs').replaceChildren(...TABS.map(([id, label, icon]) => {
@@ -283,7 +283,8 @@ const dl = (k, v) => [el('dt', {}, k), el('dd', {}, v)]
 function agentRow(a) {
   const id = `${a.pc}|${a.key}`
   const open = state.open.has(id)
-  const canGo = a.local && a.state !== 'closed'
+  const canGo = a.local && !a.auto
+  const goTitle = a.orca ? 'Orca에서 이 세션으로 이동' : a.state === 'closed' ? '원래 앱에서 다시 열기' : '원래 앱 창을 앞으로'
   const goNow = (e) => { e.stopPropagation(); act(`go:${id}`, () => go('row', { pc: a.pc, key: a.key }, a.orca ? orcaPid() : a.hostPid || 0)) }
   const row = el('div', {
     class: `row${open ? ' open' : ''}${a.state === 'closed' ? ' dim' : ''}`, tabindex: '0', role: 'button', 'aria-expanded': String(open),
@@ -298,11 +299,12 @@ function agentRow(a) {
     a.auto ? el('span', { class: 'tag auto' }, '자동') : null),
   el('div', { class: 'side' },
     el('span', { class: 'when', title: clock(a.updatedAt) }, ago(a.updatedAt)),
-    canGo ? el('button', { class: 'go-btn', title: a.orca ? 'Orca에서 이 세션으로 이동' : '이 창을 앞으로', 'aria-label': '이동', onclick: goNow, disabled: state.busy.has(`go:${id}`) }, svg('go')) : null))
+    canGo ? el('button', { class: 'go-btn', title: goTitle, 'aria-label': goTitle, onclick: goNow, disabled: state.busy.has(`go:${id}`) }, svg('go')) : null))
   if (!open) return [row]
   const t = a.tokens
   return [row, el('div', { class: 'detail' },
-    a.lastText ? el('p', { class: 'last' }, a.lastText) : null,
+    a.orca && a.local ? chatBox(a) : a.lastText ? el('p', { class: 'last' }, a.lastText) : null,
+    !a.orca && a.local && !a.auto ? el('div', { class: 'chat-note' }, 'Orca 밖 세션이라 메시지는 그 앱에서 보내야 해요. → 를 누르면 원래 앱이 열려요.') : null,
     el('dl', {},
       ...dl('상태', `${STATES.find((s) => s.id === a.state)?.label || a.state}${a.exact ? '' : ' (기록 활동으로 추정)'}${a.hint ? ` · ${a.hint}` : ''}`),
       ...dl('모델', a.model || '기록 없음'),
@@ -314,9 +316,56 @@ function agentRow(a) {
       ...dl('마지막 활동', clock(a.updatedAt)),
       ...(a.sessionId ? dl('세션 ID', a.sessionId) : [])),
     el('div', { class: 'actions' },
-      canGo ? el('button', { class: 'btn primary', onclick: goNow, disabled: state.busy.has(`go:${id}`) }, a.orca ? 'Orca에서 열기' : '창 앞으로') : null,
+      canGo ? el('button', { class: 'btn primary', onclick: goNow, disabled: state.busy.has(`go:${id}`) }, a.orca ? 'Orca에서 열기' : a.state === 'closed' ? '원래 앱에서 다시 열기' : '원래 앱 창 앞으로') : null,
       !a.local ? el('span', { class: 'meta' }, '다른 PC의 세션은 그 PC에서 열 수 있어요') : null))]
 }
+// ---------- talking to an Orca agent from here ----------
+// The expanded row shows the latest messages (orca agent read) and an input. 보내기 queues behind a
+// running turn; 끼어들기 steers it now. While a row is open its conversation refreshes every 3 s.
+function chatBox(a) {
+  const c = state.convo.get(a.key) || { entries: null, error: '' }
+  if (!state.convo.has(a.key)) { state.convo.set(a.key, c); void loadConvo(a.key) }
+  const k = `send:${a.key}`
+  const send = (now) => {
+    const text = (state.drafts[a.key] || '').trim()
+    if (!text) return
+    act(k, async () => {
+      const r = await api('POST', '/api/send', { pc: a.pc, key: a.key, text, now })
+      if (r.ok) { state.drafts[a.key] = ''; setTimeout(() => loadConvo(a.key), 800) }
+      return r
+    })
+  }
+  const list = el('div', { class: 'chat-list', 'data-chat': a.key },
+    c.entries === null ? el('div', { class: 'chat-empty' }, '대화를 불러오는 중…')
+      : c.entries.length ? c.entries.map((m) => el('div', { class: `bubble ${m.role}` }, m.text))
+        : el('div', { class: 'chat-empty' }, c.error ? `대화를 읽지 못했어요: ${c.error}` : '아직 주고받은 메시지가 없어요'))
+  const box = el('textarea', {
+    class: 'chat-input', rows: '2', placeholder: a.orca.kind === 'chat' ? '메시지 보내기 (Enter 보내기, Shift+Enter 줄바꿈)' : '터미널에 입력해 보내기 (Enter)', 'data-input': a.key,
+    oninput: (e) => { state.drafts[a.key] = e.target.value },
+    onkeydown: (e) => { e.stopPropagation(); if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(false) } },
+    onclick: (e) => e.stopPropagation()
+  })
+  box.value = state.drafts[a.key] || ''
+  return el('div', { class: 'chat', onclick: (e) => e.stopPropagation() }, list,
+    el('div', { class: 'chat-send' }, box,
+      el('div', { class: 'chat-btns' },
+        el('button', { class: 'btn primary', disabled: state.busy.has(k), title: '지금 하는 일이 끝나면 읽어요', onclick: () => send(false) }, '보내기'),
+        el('button', { class: 'btn', disabled: state.busy.has(k) || a.state !== 'working', title: '지금 하는 일에 바로 반영돼요 (작업 중일 때만)', onclick: () => send(true) }, '끼어들기'))))
+}
+async function loadConvo(key) {
+  const c = state.convo.get(key) || {}
+  try { const r = await api('GET', `/api/conversation?key=${encodeURIComponent(key)}`); c.entries = r.entries || []; c.error = r.ok === false ? r.error : '' } catch (err) { c.entries = c.entries || []; c.error = err.message }
+  state.convo.set(key, c)
+  render()
+}
+setInterval(() => {
+  for (const id of state.open) {
+    const [pc, ...rest] = id.split('|'); const key = rest.join('|')
+    const p = (state.data?.pcs || []).find((x) => x.pc === pc && x.local)
+    if (p?.agents.some((a) => a.key === key && a.orca)) void loadConvo(key)
+  }
+}, 3000)
+
 function renderWork() {
   const rows = agentRows()
   return STATES.map((s) => {
@@ -337,20 +386,27 @@ function renderApps() {
   const out = []
   for (const p of pcs()) {
     if (multi()) out.push(el('div', { class: 'pc-h' }, p.local ? `${p.pc} (이 PC)` : `${p.pc} · ${ago(p.at)} 기준`))
-    if (!p.apps.length) { out.push(el('div', { class: 'note' }, '실행 중인 AI 앱이 없어요')); continue }
+    if (!p.apps.length) { out.push(el('div', { class: 'note' }, '찾은 AI 앱이 없어요')); continue }
     for (const kind of Object.keys(KINDS)) {
-      const list = p.apps.filter((a) => a.kind === kind)
+      // running first, then the installed ones that are off
+      const list = p.apps.filter((a) => a.kind === kind).sort((x, y) => (y.running !== false) - (x.running !== false) || x.label.localeCompare(y.label))
       if (!list.length) continue
-      const sec = el('section', { class: 'sec' }, el('div', { class: 'sec-h' }, svg('apps', 'kind-ico'), KINDS[kind], el('span', { class: 'count' }, String(list.length))))
+      const on = list.filter((a) => a.running !== false).length
+      const sec = el('section', { class: 'sec' }, el('div', { class: 'sec-h' }, svg('apps', 'kind-ico'), KINDS[kind], el('span', { class: 'count' }, `${on}/${list.length} 켜짐`)))
       for (const a of list) {
-        const meta = a.kind === 'cli'
-          ? [`실행 ${a.instances}개`, a.active ? `열린 세션 ${a.active}` : '']
-          : [a.background ? '창 없이 실행 중' : `창 ${a.instances}개`, a.active ? `열린 세션 ${a.active}` : '', a.started ? `${clock(a.started)}부터` : '']
+        const running = a.running !== false
+        const meta = !running ? ['꺼져 있음']
+          : a.kind === 'cli' ? [`실행 ${a.instances}개`, a.active ? `열린 세션 ${a.active}` : '']
+            : [a.background ? '창 없이 실행 중' : `창 ${a.instances}개`, a.active ? `열린 세션 ${a.active}` : '', a.started ? `${clock(a.started)}부터` : '']
         const k = `app:${p.pc}|${a.id}`
-        sec.append(el('div', { class: 'app-row' },
+        const button = !p.local ? null
+          : running && a.focusPid ? el('button', { class: 'btn', disabled: state.busy.has(k), onclick: () => act(k, () => go('app', { pc: p.pc, appId: a.id }, a.focusPid)) }, '앞으로')
+            : !running && a.launchable ? el('button', { class: 'btn primary', disabled: state.busy.has(k), title: a.kind === 'cli' ? '자기 터미널 창으로 열어요' : '이 앱을 켜요', onclick: () => act(k, async () => { const r = await go('app', { pc: p.pc, appId: a.id }); setTimeout(() => sync(true), 2500); return r }) }, '열기')
+              : null
+        sec.append(el('div', { class: `app-row${running ? '' : ' off'}` },
           el('span', { class: 'frame' }, logo(APP_BRAND[a.id] || a.id, a.label)),
-          el('div', {}, el('div', { class: 'name' }, a.label), el('div', { class: 'meta' }, meta.filter(Boolean).join(' · '))),
-          p.local && a.focusPid ? el('button', { class: 'btn', disabled: state.busy.has(k), onclick: () => act(k, () => go('app', { pc: p.pc, appId: a.id }, a.focusPid)) }, '앞으로') : null))
+          el('div', {}, el('div', { class: 'name' }, a.label, el('span', { class: `tag ${running ? 'ok' : ''}` }, running ? '실행 중' : '꺼짐')), el('div', { class: 'meta' }, meta.filter(Boolean).join(' · '))),
+          button))
       }
       out.push(sec)
     }
@@ -421,16 +477,23 @@ function headline(limit) {
   return w ? { pct: w.usedPercent, old: !cur.length, label: w.label } : null
 }
 const toneOf = (pct, old) => (old ? ' old' : pct >= 90 ? ' bad' : pct >= 70 ? ' warn' : '')
-function localUsage() { return (state.data?.pcs || []).find((p) => p.local)?.usage || { limits: [] } }
+/** Usage per AI and account. From Orca (orca account list) when it runs, else from session files. */
+function providersOf(p) {
+  const u = p?.usage || {}
+  if (u.providers?.length) return u.providers
+  return (u.limits || []).map((l) => ({ agent: l.agent, label: l.label, accounts: [{ id: l.account || 'default', account: l.account || '', active: true, at: l.at, windows: l.windows, reason: '' }] }))
+}
 function renderStrip() {
-  const u = localUsage()
-  const items = USAGE_ORDER.map(([id, label]) => {
-    const l = u.limits.find((x) => x.agent === id)
-    const h = headline(l)
-    const tip = l ? `${label}${l.account ? ` · ${l.account}` : ''} · 기록 ${ago(l.at)}\n${l.windows.map((w) => `${w.label} ${w.usedPercent ?? '--'}%${w.resetsAt ? (w.resetsAt < Date.now() ? ' (초기화 지남, 지난 값)' : ` (${until(w.resetsAt)} 초기화)`) : ''}`).join('\n')}` : `${label}: 한도를 알 수 없어요`
-    // only current values in the strip: a window whose reset has passed is last cycle's number
-    if (!h || h.old) return el('span', { class: 'it none', title: tip }, logo(id, label, 'xs'), '--')
-    return el('span', { class: `it${toneOf(h.pct, h.old)}`, title: tip }, logo(id, label, 'xs'), el('span', { class: 'mini' }, el('span', { style: { width: `${Math.min(100, h.pct)}%` } })), `${Math.round(h.pct)}%`)
+  const here = (state.data?.pcs || []).find((x) => x.local)
+  // one item per AI: the account in use (like Orca's status bar)
+  const items = providersOf(here).map((pr) => {
+    const a = pr.accounts.find((x) => x.active) || pr.accounts[0]
+    const h = headline(a)
+    const tip = [`${pr.label}${a?.account ? ` · ${a.account}` : ''}${a?.plan ? ` (${a.plan})` : ''}`,
+      ...(a?.windows || []).map((w) => `${w.label} ${w.usedPercent ?? '--'}%${w.resetsAt ? (w.resetsAt < Date.now() ? ' (초기화 지남)' : ` · ${until(w.resetsAt)} 초기화`) : ''}`),
+      a?.reason || '', pr.accounts.length > 1 ? `다른 계정 ${pr.accounts.length - 1}개는 사용량 탭에` : ''].filter(Boolean).join('\n')
+    if (!h || h.old) return el('span', { class: 'it none', title: tip }, logo(pr.agent, pr.label, 'xs'), '--')
+    return el('span', { class: `it${toneOf(h.pct, h.old)}`, title: tip }, logo(pr.agent, pr.label, 'xs'), el('span', { class: 'mini' }, el('span', { style: { width: `${Math.min(100, h.pct)}%` } })), `${Math.round(h.pct)}%`)
   })
   $('strip').replaceChildren(el('span', { class: 'lbl' }, '사용'), ...items)
 }
@@ -445,22 +508,27 @@ function meter(w) {
 function renderUsage() {
   const out = []
   for (const p of pcs()) {
-    const u = p.usage || { limits: [] }
     if (multi()) out.push(el('div', { class: 'pc-h' }, p.local ? `${p.pc} (이 PC)` : `${p.pc} · ${ago(p.at)} 기준`))
-    const sec = el('section', { class: 'sec' }, el('div', { class: 'sec-h' }, svg('gauge', 'kind-ico'), '구독 한도'))
-    const shown = new Set()
-    for (const [id, label] of USAGE_ORDER) {
-      const ls = u.limits.filter((l) => l.agent === id)
-      shown.add(id)
-      if (!ls.length) {
-        sec.append(el('div', { class: 'u-row unknown' }, logo(id, label), el('div', {}, el('div', { class: 'name' }, label, el('span', { class: 'acc' }, '--')), el('div', { class: 'meter' }))))
-        continue
+    const list = providersOf(p)
+    if (!list.length) { out.push(el('div', { class: 'note' }, '사용량을 읽을 수 있는 AI가 없어요')); continue }
+    // AIs with numbers first, then the ones without (with why)
+    const hasNum = (pr) => pr.accounts.some((a) => a.windows.length)
+    for (const pr of [...list.filter(hasNum), ...list.filter((x) => !hasNum(x))]) {
+      const sec = el('section', { class: 'sec' }, el('div', { class: 'sec-h' }, logo(pr.agent, pr.label, 'xs'), pr.label, el('span', { class: 'count' }, pr.accounts.length > 1 ? `계정 ${pr.accounts.length}개` : '')))
+      for (const a of [...pr.accounts].sort((x, y) => (y.active ? 1 : 0) - (x.active ? 1 : 0))) {
+        sec.append(el('div', { class: `u-row${a.windows.length ? '' : ' unknown'}` },
+          el('span', { class: `acc-dot${a.active ? ' on' : ''}`, title: a.active ? '지금 쓰는 계정' : '다른 계정' }),
+          el('div', {},
+            el('div', { class: 'name' }, a.account || (pr.accounts.length > 1 ? '계정' : '이 PC 계정'),
+              a.active && pr.accounts.length > 1 ? el('span', { class: 'tag ok' }, '사용 중') : null,
+              a.plan ? el('span', { class: 'tag' }, a.plan) : null,
+              a.at ? el('span', { class: 'acc' }, `${ago(a.at)} 기준`) : null),
+            ...(a.windows.length ? a.windows.map(meter) : [el('div', { class: 'reason' }, `-- · ${a.reason || '사용량을 알 수 없어요'}`)]))))
       }
-      for (const l of ls) sec.append(el('div', { class: 'u-row' }, logo(id, label), el('div', {}, el('div', { class: 'name' }, l.label, el('span', { class: 'acc', title: l.email || '' }, [l.account, `기록 ${ago(l.at)}`].filter(Boolean).join(' · '))), ...l.windows.map(meter))))
+      out.push(sec)
     }
-    for (const l of u.limits.filter((x) => !shown.has(x.agent))) sec.append(el('div', { class: 'u-row' }, logo(l.agent, l.label), el('div', {}, el('div', { class: 'name' }, l.label, el('span', { class: 'acc' }, l.account || '')), ...l.windows.map(meter))))
-    out.push(sec)
-    if (u.claudeLimitSource === 'statusline' && !u.limits.some((l) => l.agent === 'claude')) out.push(el('div', { class: 'note' }, 'Claude 한도는 Claude Code를 터미널(Orca 터미널 포함)에서 쓸 때 상태줄로 들어와요. Orca 채팅 화면과 Claude 앱만 쓰면 들어오지 않아요.'))
+    const u = p.usage || {}
+    if (u.source !== 'orca') out.push(el('div', { class: 'note' }, 'Orca가 꺼져 있어 세션 파일에 남은 한도만 보여 줘요. Orca를 켜면 모든 AI와 계정의 사용량이 나와요.'))
   }
   return out
 }
@@ -497,8 +565,14 @@ function render() {
   if (!state.data) { if (!state.error) parts.push(el('div', { class: 'note' }, '불러오는 중…')) }
   else parts.push(...(state.tab === 'work' ? renderWork() : state.tab === 'apps' ? renderApps() : state.tab === 'auto' ? renderAuto() : renderUsage()))
   const y = main.scrollTop
+  const act = document.activeElement
+  const focusKey = act?.dataset?.input, sel = focusKey ? [act.selectionStart, act.selectionEnd] : null
+  const chatScroll = {}
+  for (const c of main.querySelectorAll('.chat-list')) chatScroll[c.dataset.chat] = c.scrollHeight - c.scrollTop - c.clientHeight < 8 ? 'end' : c.scrollTop
   main.replaceChildren(...parts)
   main.scrollTop = y
+  for (const c of main.querySelectorAll('.chat-list')) { const k = chatScroll[c.dataset.chat]; c.scrollTop = k === undefined || k === 'end' ? c.scrollHeight : k }
+  if (focusKey) { const t = [...main.querySelectorAll('textarea[data-input]')].find((x) => x.dataset.input === focusKey); if (t) { t.focus(); t.setSelectionRange(sel[0], sel[1]) } }
 }
 
 $('refresh').addEventListener('click', () => sync(true))

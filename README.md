@@ -16,10 +16,10 @@ Windows 작업 표시줄에서 **지금 어떤 AI 에이전트가 무엇을 하�
 
 | 탭 | 보여 주는 것 |
 |---|---|
-| **작업** (파랑) | 세션을 상태별로 보여 줍니다: **작업 중 · 내 차례 · 쉬는 중**(답은 끝났고 창은 열림) · **닫힘**(오늘 또는 최근 1~24시간). 줄마다 제목, 모델, 계정, 시작 위치(Orca 채팅, 터미널, VS Code 확장, 자동 실행…), 폴더가 나옵니다. 누르면 마지막 답변, 토큰, 시각이 펼쳐집니다. → 를 누르면 그 세션으로 이동합니다(Orca는 그 터미널이나 작업 공간, 다른 앱은 그 창). |
-| **앱** (보라) | 지금 켜져 있는 AI 앱과 에이전트 CLI입니다. 창 수와 열린 세션 수를 보여 주고, `앞으로` 버튼으로 창을 불러옵니다. |
+| **작업** (파랑) | 세션을 상태별로 보여 줍니다: **작업 중 · 내 차례 · 쉬는 중**(답은 끝났고 창은 열림) · **닫힘**(오늘 또는 최근 1~24시간). 줄마다 제목, 모델, 계정, 시작 위치(Orca 채팅, 터미널, VS Code 확장, 자동 실행…), 폴더가 나옵니다. → 를 누르면 그 세션이 돌던 원래 앱을 띄웁니다(Orca는 그 채팅·터미널·봇 채팅, 다른 앱은 그 창, 닫힌 세션은 그 앱에서 다시 열기 — 터미널 CLI는 새 터미널 창에서 이어 열기). 팝업은 닫히지 않습니다. Orca 세션은 줄을 펼치면 최근 대화와 입력창이 나와 여기서 바로 메시지를 보냅니다(`보내기`는 지금 턴 뒤에, `끼어들기`는 지금 하는 일에 바로). |
+| **앱** (보라) | 이 PC에 설치된 AI 앱과 에이전트 CLI를 찾아 켜짐·꺼짐으로 나눕니다. 켜진 앱은 창 수와 열린 세션 수, `앞으로` 버튼을, 꺼진 앱은 `열기` 버튼을 보여 줍니다(앱은 시작 메뉴로, CLI는 자기 터미널 창으로 켭니다). |
 | **자동화** (초록) | Orca 자동화·봇, 작업 스케줄러 작업, (허브가 있으면) 위키 정리입니다. 상태, 일정, 다음·마지막 실행을 보여 주고 `켜기` · `끄기` · `지금 실행`을 할 수 있습니다(끄기와 실행은 한 번 더 눌러 확인). |
-| **사용량** (청록) | 구독 한도 사용률을 막대로 보여 줍니다(5시간·주간 등 한도별, 초기화 시각 포함). 맨 아래 띠에는 AI마다 한 줄로 늘 보입니다. 값을 읽을 수 없는 AI는 `--`입니다. |
+| **사용량** (청록) | 설치된 AI마다, 계정마다 구독 한도 사용률을 막대로 보여 줍니다(5시간·주간·월간 등, 초기화 시각 포함). 값이 없으면 이유를 적습니다. 맨 아래 띠에는 AI마다 지금 쓰는 계정의 값이 늘 보입니다. Orca가 켜져 있으면 Orca가 읽은 값(`orca account list`)을 쓰고, 꺼져 있으면 세션 파일에 남은 값만 씁니다. |
 
 #### 상태와 한도를 아는 방법
 
@@ -32,7 +32,7 @@ Windows 작업 표시줄에서 **지금 어떤 AI 에이전트가 무엇을 하�
 | 앱 | 프로세스 목록(15초마다) |
 | Claude 한도 | Claude Code 상태줄 입력의 `rate_limits`입니다. 서버가 상태줄 명령이 있는 Claude 설정을 찾아 그 명령을 `claude-statusline.mjs`로 감쌉니다. 원래 명령은 그대로 실행되고, 상태줄이 없는 설정은 건드리지 않습니다(그때 Claude 한도는 `--`). 상태줄은 터미널 화면에만 있어서, Claude Code를 터미널에서 한 번은 써야 값이 들어옵니다. |
 | Codex · Copilot 한도 | 세션 파일에 남은 `rate_limits` · `quotaSnapshots` |
-| Gemini · Antigravity · Cursor · OpenCode · ChatGPT · Microsoft Copilot 한도 | PC에 남지 않아 `--`로 표시합니다(로그인 정보로 회사 서버에 묻지 않습니다). |
+| 그 밖의 한도(Antigravity · Cursor · Copilot · Gemini · Grok…)와 계정별 값 | Orca가 켜져 있으면 Orca가 직접 읽어 화면 아래에 보여 주는 값(`orca account list`)을 그대로 가져옵니다. agent-board는 로그인 정보를 읽거나 회사 서버에 묻지 않습니다. Orca가 없으면 세션 파일에 남은 Claude·Codex·Copilot 값만 보이고 나머지는 `--`입니다. ChatGPT 앱과 Microsoft Copilot 앱은 어느 쪽에도 값이 없습니다. |
 
 Orca 밖 CLI의 승인 대기는 정확히 알 수 없습니다. 도구를 부른 뒤 2분 넘게 기록이 멈추면 "쉬는 중"으로 바뀌고 "승인 대기일 수 있음"이 붙습니다.
 
@@ -120,12 +120,12 @@ See **what every AI agent is doing right now** from the Windows taskbar: Claude 
 
 | Tab | Shows |
 |---|---|
-| **Work** (blue) | Sessions by state: **working · your turn · idle** (answered, still open) · **closed** (today or the last 1–24 h). Each row has the title, model, account, where it started (Orca chat, terminal, VS Code extension, automated run…) and the folder. Click a row for the last reply, tokens and times; the → button jumps there (the Orca terminal or workspace, or the app's window). |
-| **Apps** (violet) | AI apps and agent CLIs running now, with windows and open sessions, and a button to bring each one forward. |
+| **Work** (blue) | Sessions by state: **working · your turn · idle** (answered, still open) · **closed** (today or the last 1–24 h). Each row has the title, model, account, where it started (Orca chat, terminal, VS Code extension, automated run…) and the folder. The → button brings up the app the session ran in (Orca's chat, terminal or bot chat; another app's window; a closed session reopened in its app, a terminal CLI resumed in a new terminal window), and the board stays open. Expand an Orca session to see its latest messages and send one from here (send queues behind the running turn; steer reaches it now). |
+| **Apps** (violet) | AI apps and agent CLIs installed on the PC, split into running and off. Running ones show windows and open sessions with a button to bring them forward; off ones get an Open button (apps through the Start menu, CLIs in their own terminal window). |
 | **Automations** (green) | Orca automations and bots, scheduled tasks, and (with a hub) the wiki ingest. Each shows its state, schedule, and next and last run, with on / off / run now (off and run ask for a second click). |
-| **Usage** (cyan) | Subscription limit bars per window (5-hour, weekly…) with reset times. The strip at the bottom always shows one line per AI. AIs whose limits cannot be read show `--`. |
+| **Usage** (cyan) | Subscription limit bars for every installed AI and every account (5-hour, weekly, monthly…) with reset times, or why there is no number. The strip at the bottom always shows the account in use for each AI. With Orca running it uses what Orca reads (`orca account list`); without it, what session files hold. |
 
-Where it reads things from: Orca's CLI and its session database (read-only); Claude Code's transcripts and `sessions/<pid>.json`; the session files of Codex, Copilot CLI and Gemini CLI; OpenCode's database (read-only); the process list. Claude's limits come from the `rate_limits` Claude Code passes to its status line. The server wraps the status line command of each Claude config that has one with `claude-statusline.mjs`, which records them and still runs the original command. Configs without a status line are left alone, and Claude then shows `--`. Status lines exist only in terminals, so use Claude Code in a terminal once for values to appear. Codex and Copilot limits come from their session files. Other limits are not stored on the PC and show `--`: agent-board never sends your sign-in tokens anywhere.
+Where it reads things from: Orca's CLI and its session database (read-only); Claude Code's transcripts and `sessions/<pid>.json`; the session files of Codex, Copilot CLI and Gemini CLI; OpenCode's database (read-only); the process list. Claude's limits come from the `rate_limits` Claude Code passes to its status line. The server wraps the status line command of each Claude config that has one with `claude-statusline.mjs`, which records them and still runs the original command. Configs without a status line are left alone, and Claude then shows `--`. Status lines exist only in terminals, so use Claude Code in a terminal once for values to appear. Codex and Copilot limits come from their session files. With Orca running, every AI's limits for every account come from what Orca already reads for its own status bar (`orca account list`). agent-board never reads sign-in tokens or asks providers itself; without Orca, other limits show `--`.
 
 ### Requirements
 

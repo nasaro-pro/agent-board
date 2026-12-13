@@ -221,3 +221,31 @@ main[data-tab=usage] { --c: var(--c-usage); }
 .menu .hint { padding: 4px 8px 4px; color: var(--muted-fg); font-size: 11px; }
 .toast { position: fixed; left: 10px; right: 10px; bottom: 44px; z-index: 20; padding: 9px 11px; border-radius: 8px; background: var(--fg); color: var(--bg); font-size: 12px; box-shadow: 0 6px 20px rgba(0, 0, 0, .25); }
 .toast.err { background: var(--danger); color: #fff; }
+
+/* ---------- talking to an Orca agent ---------- */
+.chat { margin: 0 0 8px; }
+.chat-list { max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 4px 2px 8px; scrollbar-width: thin; }
+.bubble { max-width: 88%; padding: 7px 10px; border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; line-height: 1.45; }
+.bubble.assistant { align-self: flex-start; background: var(--card); border: 1px solid var(--line); border-top-left-radius: 3px; }
+.bubble.user { align-self: flex-end; background: color-mix(in srgb, var(--c-work) 16%, transparent); border-top-right-radius: 3px; }
+.chat-empty { color: var(--faint); font-size: 12px; padding: 4px 2px; }
+.chat-send { display: flex; gap: 6px; align-items: flex-end; }
+.chat-input { flex: 1; min-width: 0; resize: vertical; min-height: 38px; max-height: 160px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--fg); font: inherit; font-size: 12.5px; outline: none; }
+.chat-input:focus { border-color: var(--c-work); }
+.chat-btns { display: flex; flex-direction: column; gap: 4px; }
+.chat-btns .btn { height: 28px; }
+.chat-note { margin: 0 0 8px; color: var(--muted-fg); font-size: 12px; }
+
+/* ---------- apps: on / off ---------- */
+.app-row .name { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.app-row .name .tag { margin: 0; }
+.app-row.off .frame { filter: grayscale(1); opacity: .55; }
+.app-row.off .name { color: var(--muted-fg); font-weight: 500; }
+
+/* ---------- usage per account ---------- */
+.u-row { grid-template-columns: 12px minmax(0, 1fr); }
+.acc-dot { width: 8px; height: 8px; margin-top: 6px; border-radius: 999px; border: 1.6px solid var(--idle); }
+.acc-dot.on { background: var(--c-usage); border-color: var(--c-usage); }
+.u-row .name .tag { margin: 0; }
+.u-row .reason { margin-top: 3px; color: var(--faint); font-size: 12px; }
+.strip .lbl, .strip .it { flex: none; white-space: nowrap; }

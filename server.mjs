@@ -15,7 +15,8 @@ import { ROOT, HUB, HOST, STATE, PORT } from './lib/paths.mjs';
 import { log, pidAlive, HttpError } from './lib/util.mjs';
 import { getLive, refresh, snapshot, automationRequest, startLive } from './lib/live.mjs';
 import { observe, trayState, getPrefs, setPrefs } from './lib/events.mjs';
-import { showInOrca } from './lib/orca.mjs';
+import { showInOrca, sendToAgent, readAgent, startOrca } from './lib/orca.mjs';
+import { launchApp } from './lib/apps.mjs';
 
 const VERSION = '1.0.0';
 const PUBLIC = path.join(ROOT, 'public');
@@ -69,7 +70,30 @@ function hostApp(row, apps) {
   return undefined;
 }
 
-/** Where to go for a session: Orca is moved through its CLI; anything else names the window (pid). */
+// ---------- opening a session again in the app it ran in ----------
+const RESUME = { claude: (id) => ['--resume', id], codex: (id) => ['resume', id], copilot: (id) => [`--resume=${id}`], opencode: (id) => ['-s', id] };
+const CLI_APP = { claude: 'claude-cli', codex: 'codex-cli', copilot: 'copilot-cli', opencode: 'opencode-cli', gemini: 'gemini-cli', grok: 'grok-cli', kilo: 'kilo-cli', amp: 'amp-cli', antigravity: 'antigravity-cli', kiro: 'kiro-cli' };
+async function reopen(row) {
+  try {
+    if (row.source === 'cli') {
+      const args = row.sessionId && RESUME[row.agent] ? RESUME[row.agent](row.sessionId) : [];
+      const r = await launchApp(CLI_APP[row.agent], { cwd: row.cwd, args });
+      return { ...r, message: args.length ? `${row.label} 세션을 새 터미널 창에서 이어 열었어요` : r.message };
+    }
+    if (row.source === 'editor') {
+      const app = /VS Code/.test(row.sourceLabel) || row.agent === 'vscode-copilot' ? 'vscode' : row.agent === 'cursor' ? 'cursor' : row.agent === 'antigravity' ? 'antigravity-ide' : row.agent === 'kiro' ? 'kiro' : null;
+      if (app) return await launchApp(app, { cwd: row.cwd });
+    }
+    if (row.source === 'app') {
+      const app = row.agent === 'claude-chat' || row.agent === 'claude' ? 'claude-desktop' : row.agent === 'chatgpt' || row.agent === 'codex' ? 'codex-app' : null;
+      if (app) return await launchApp(app);
+    }
+  } catch (e) { return { ok: false, message: e.message }; }
+  return { ok: false, message: '이 세션을 다시 열 앱을 찾지 못했어요' };
+}
+
+/** Where to go for a session: Orca is moved through its CLI; an open session names its window (pid);
+ *  a closed one (or one whose window is gone) is opened again in the app it ran in. */
 async function focusRow({ pc, key, bring }) {
   if (pc !== HOST) return { ok: false, message: '다른 PC의 세션은 그 PC에서만 열 수 있어요' };
   const s = await snapshot();
@@ -77,12 +101,15 @@ async function focusRow({ pc, key, bring }) {
   if (!row) return { ok: false, message: '목록이 바뀌었어요. 새로 고친 뒤 다시 눌러 주세요' };
   let r;
   if (row.orca) {
-    r = { ...(await showInOrca(row.orca)), pid: s.apps.find((a) => a.id === 'orca')?.focusPid || 0 };
+    if (!s.apps.some((a) => a.id === 'orca' && a.running)) await startOrca();
+    r = { ...(await showInOrca(row.orca)), pid: s.apps.find((a) => a.id === 'orca' && a.running)?.focusPid || 0 };
+  } else if (row.state === 'closed') {
+    r = await reopen(row);
   } else if (row.hostPid) {
     r = { ok: true, message: `${row.sourceLabel || row.label} 창을 앞으로 가져왔어요`, pid: row.hostPid };
   } else {
     const app = hostApp(row, s.apps);
-    r = app?.focusPid ? { ok: true, message: `${app.label} 창을 앞으로 가져왔어요`, pid: app.focusPid } : { ok: false, message: `${row.sourceLabel || row.label} 창을 찾지 못했어요 (꺼져 있을 수 있어요)`, pid: 0 };
+    r = app?.focusPid ? { ok: true, message: `${app.label} 창을 앞으로 가져왔어요`, pid: app.focusPid } : await reopen(row);
   }
   if (bring && r.pid) await bringToFront(r.pid);
   return r;
@@ -90,7 +117,8 @@ async function focusRow({ pc, key, bring }) {
 async function focusApp({ pc, appId, bring }) {
   if (pc !== HOST) return { ok: false, message: '다른 PC의 앱은 그 PC에서만 열 수 있어요' };
   const app = (await snapshot()).apps.find((a) => a.id === appId);
-  if (!app) return { ok: false, message: '이 앱은 지금 실행 중이 아니에요' };
+  if (!app) return { ok: false, message: '이 PC에 없는 앱이에요' };
+  if (!app.running) { const r = await launchApp(appId); refresh().catch(() => {}); return r; }
   if (!app.focusPid) return { ok: false, message: app.background ? `${app.label}이(가) 창 없이 실행 중이에요` : `${app.label} 창을 찾지 못했어요` };
   if (bring) await bringToFront(app.focusPid);
   return { ok: true, message: `${app.label} 창을 앞으로 가져왔어요`, pid: app.focusPid };
@@ -127,6 +155,22 @@ const routes = {
   'POST /api/automation': (b) => automationRequest({ pc: s(b.pc), kind: s(b.kind), id: s(b.id), op: s(b.op) }),
   'POST /api/focus': (b) => focusRow({ pc: s(b.pc), key: s(b.key), bring: !!b.bring }),
   'POST /api/focus-app': (b) => focusApp({ pc: s(b.pc), appId: s(b.appId), bring: !!b.bring }),
+  'GET /api/conversation': async (q) => {
+    const row = (await snapshot()).agents.find((a) => a.key === s(q.get('key')));
+    if (!row?.orca) throw new HttpError(404, 'Orca 세션이 아니에요');
+    return readAgent(row.orca.orcaSessionId);
+  },
+  'POST /api/send': async (b) => {
+    if (s(b.pc) !== HOST) throw new HttpError(400, '다른 PC의 세션에는 그 PC에서 보내야 해요');
+    const text = s(b.text).trim();
+    if (!text) throw new HttpError(400, '보낼 내용이 없어요');
+    if (text.length > 8000) throw new HttpError(413, '메시지가 너무 길어요 (8000자까지)');
+    const row = (await snapshot()).agents.find((a) => a.key === s(b.key));
+    if (!row?.orca) throw new HttpError(400, 'Orca 밖 세션은 그 앱에서 보내야 해요');
+    const r = await sendToAgent(row.orca, text, !!b.now);
+    refresh().catch(() => {});
+    return r;
+  },
   'GET /api/prefs': () => getPrefs(),
   'POST /api/prefs': (b) => setPrefs(b.prefs)
 };
