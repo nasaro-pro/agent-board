@@ -8,7 +8,7 @@
 
 Windows 작업 표시줄에서 **지금 어떤 AI 에이전트가 무엇을 하고 있는지** 한눈에 보는 프로그램입니다. Claude Code, Codex, Copilot CLI, Gemini CLI, OpenCode, Orca, VS Code·Cursor·Antigravity 같은 에디터, Claude 앱 같은 채팅 앱까지 한곳에 모읍니다.
 
-- **작업 표시줄 버튼과 트레이 아이콘**: 누르면 바로 위로 현황판이 열리고, 바깥을 누르거나 Esc를 누르면 닫힙니다. 가장자리를 끌어 크기를 바꾸면 다음에도 그 크기로 열립니다.
+- **작업 표시줄 버튼과 트레이 아이콘**: 누르면 바로 위로 현황판이 열리고, 바깥을 누르거나 Esc를 누르면 닫힙니다. 가장자리를 끌어 크기를 바꾸면 다음에도 그 크기로 열립니다. 모니터가 여럿이면 띄울 화면을 고를 수 있습니다(현황판 ⋯ 메뉴나 트레이 아이콘 오른쪽 클릭 → '현황판 띄울 화면': 누른 버튼이 있는 화면 / 화면 1 / 화면 2 …). 다른 화면을 고르면 그 화면의 오른쪽 아래에 열립니다.
 - **색과 숫자 배지**: 주황이면 내 차례(승인이나 답을 기다림)가 그 개수만큼 있다는 뜻이고, 파랑이면 작업 중인 에이전트 수입니다. 모두 쉬면 회색, 로컬 서버가 응답하지 않으면 빨간 `!`입니다.
 - **알림**: 에이전트가 내 답을 기다리거나 작업을 끝내면 Windows 알림으로 알려 줍니다(설정 ⋯에서 끌 수 있음).
 
@@ -112,7 +112,7 @@ powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\agent-board\uninstall
 
 See **what every AI agent is doing right now** from the Windows taskbar: Claude Code, Codex, Copilot CLI, Gemini CLI, OpenCode, Orca, editors (VS Code, Cursor, Antigravity) and chat apps (the Claude app and others), in one place.
 
-- **A taskbar button and a tray icon.** Click either and the board opens right above it. Click anywhere else or press Esc to close it. Resize it by its edges, and it keeps that size.
+- **A taskbar button and a tray icon.** Click either and the board opens right above it. Click anywhere else or press Esc to close it. Resize it by its edges, and it keeps that size. With several monitors, pick where it opens (the board's ⋯ menu, or right-click the tray icon → the screen of the button pressed / screen 1 / screen 2 …); another screen gets it in its bottom-right corner.
 - **Colour and count badge.** Amber with a number means that many agents wait for you (approval or an answer). Blue with a number counts the agents working. Grey means all rest, and a red `!` means the local server does not answer.
 - **Notifications** when an agent waits for you or finishes (turn them off in ⋯).
 

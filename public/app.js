@@ -53,7 +53,8 @@ const state = {
   tab: 'work', pc: 'all', data: null, error: '',
   prefs: { notifyAttention: true, notifyDone: true, notifyOtherPcs: true, closedRange: '24', showAuto: true, tab: 'work' },
   tabLoaded: false, open: new Set(), more: {}, busy: new Set(), confirm: '', loading: false,
-  convo: new Map(), drafts: {}
+  convo: new Map(), drafts: {},
+  screens: null   // from the taskbar app: { current, options: [{ value, label }] }
 }
 
 // ---------- DOM helpers ----------
@@ -546,7 +547,12 @@ function openMenu(anchor) {
     box('notifyOtherPcs', '다른 PC 것도 (몇 분 늦게)'),
     el('div', { class: 'sep' }),
     el('div', { class: 'hint' }, '보기'),
-    box('showAuto', '자동 실행(봇·위키 정리 등) 보이기'))
+    box('showAuto', '자동 실행(봇·위키 정리 등) 보이기'),
+    ...(state.screens ? [
+      el('div', { class: 'sep' }),
+      el('div', { class: 'hint' }, '현황판 띄울 화면'),
+      ...state.screens.options.map((o) => el('label', {}, el('input', { type: 'radio', name: 'screen', checked: o.value === state.screens.current, onchange: () => { state.screens.current = o.value; tell({ type: 'screen', value: o.value }) } }), o.label))
+    ] : []))
   document.body.append(menu)
   const r = anchor.getBoundingClientRect()
   menu.style.top = `${r.bottom + 4}px`
@@ -583,7 +589,11 @@ $('close').hidden = !host
 $('close').addEventListener('click', () => tell({ type: 'hide' }))
 $('strip').addEventListener('click', () => { state.tab = 'usage'; void savePrefs({ tab: 'usage' }) })
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (menu) closeMenu(); else tell({ type: 'hide' }) } })
-host?.addEventListener('message', (e) => { if (e.data === 'shown') void sync(true) })
+host?.addEventListener('message', (e) => {
+  if (e.data === 'shown') void sync(true)
+  else if (e.data && e.data.type === 'screens') state.screens = { current: e.data.current, options: e.data.options || [] }
+})
+tell({ type: 'screens?' })
 setInterval(() => { if (document.visibilityState === 'visible') void sync() }, 5000)
 setInterval(() => { if (!state.loading) render() }, 30_000)
 render()

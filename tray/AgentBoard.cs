@@ -14,6 +14,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
@@ -117,6 +118,7 @@ namespace AgentBoard
         readonly bool dark = Native.AppsUseDarkTheme();
         Native.ITaskbarList3 taskbar;
         Size logicalSize;
+        int screenPref;   // 0: the screen of the button pressed; n: the n-th screen from the left
         int seq = -1, failures;
         bool polling, webReady, openAtStart, exiting;
         string badge = "";
@@ -137,6 +139,7 @@ namespace AgentBoard
             BackColor = dark ? Color.FromArgb(32, 32, 32) : Color.FromArgb(243, 243, 243);
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             logicalSize = LoadSize();
+            screenPref = LoadScreenPref();
             WindowState = FormWindowState.Minimized;   // lives in the taskbar from the start
             web.Dock = DockStyle.Fill;
             web.DefaultBackgroundColor = BackColor;
@@ -150,6 +153,21 @@ namespace AgentBoard
             var menu = new ContextMenuStrip();
             menu.Items.Add("열기", null, delegate { ShowBoard(TrayAnchor(), true); });
             menu.Items.Add("새로 고침", null, delegate { if (webReady) web.CoreWebView2.Reload(); Poll(); });
+            var screenMenu = new ToolStripMenuItem("현황판 띄울 화면");
+            screenMenu.DropDownItems.Add("-");   // filled when opened: monitors can change
+            screenMenu.DropDownOpening += delegate
+            {
+                screenMenu.DropDownItems.Clear();
+                foreach (var opt in ScreenOptions())
+                {
+                    int n = opt.Key;
+                    var item = new ToolStripMenuItem(opt.Value);
+                    item.Checked = n == screenPref;
+                    item.Click += delegate { SetScreenPref(n); };
+                    screenMenu.DropDownItems.Add(item);
+                }
+            };
+            menu.Items.Add(screenMenu);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("끝내기", null, delegate { exiting = true; tray.Visible = false; Application.Exit(); });
             tray.ContextMenuStrip = menu;
@@ -223,6 +241,7 @@ namespace AgentBoard
             web.CoreWebView2.NavigationCompleted += delegate(object o, CoreWebView2NavigationCompletedEventArgs a)
             {
                 if (!a.IsSuccess) { var t = new System.Windows.Forms.Timer { Interval = 2500 }; t.Tick += delegate { t.Dispose(); Navigate(); }; t.Start(); }
+                else SendScreens();
             };
             webReady = true;
             Navigate();
@@ -248,6 +267,8 @@ namespace AgentBoard
                     holdUntil = DateTime.Now.AddSeconds(8);   // a jump is starting: that app may take focus meanwhile
                 }
                 else if ("focus".Equals(type)) { object pid; RaiseBehind(d.TryGetValue("pid", out pid) ? Convert.ToInt32(pid) : 0); }
+                else if ("screen".Equals(type)) { object v; if (d.TryGetValue("value", out v)) SetScreenPref(Convert.ToInt32(v)); }
+                else if ("screens?".Equals(type)) SendScreens();
             }
             catch { }
         }
@@ -288,9 +309,51 @@ namespace AgentBoard
             return new Point(wa.Right - 16, wa.Bottom);
         }
 
+        /// Screens from left to right (then top to bottom): what "화면 1, 2, ..." mean.
+        static Screen[] OrderedScreens()
+        {
+            var list = (Screen[])Screen.AllScreens.Clone();   // a copy: AllScreens may be shared
+            Array.Sort(list, delegate(Screen a, Screen b) { return a.Bounds.X != b.Bounds.X ? a.Bounds.X.CompareTo(b.Bounds.X) : a.Bounds.Y.CompareTo(b.Bounds.Y); });
+            return list;
+        }
+
+        /// The choices, for the tray menu and the page: 0 and one per screen.
+        static List<KeyValuePair<int, string>> ScreenOptions()
+        {
+            var list = OrderedScreens();
+            var opts = new List<KeyValuePair<int, string>> { new KeyValuePair<int, string>(0, "누른 버튼이 있는 화면") };
+            for (int i = 0; i < list.Length; i++)
+            {
+                string where = list.Length == 1 ? "" : i == 0 ? "왼쪽" : i == list.Length - 1 ? "오른쪽" : "가운데";
+                string tags = string.Join(" · ", new[] { where, list[i].Primary ? "주 화면" : "" }.Where(delegate(string t) { return t.Length > 0; }).ToArray());
+                opts.Add(new KeyValuePair<int, string>(i + 1, "화면 " + (i + 1) + (tags.Length > 0 ? " (" + tags + ")" : "")));
+            }
+            return opts;
+        }
+
+        void SetScreenPref(int n)
+        {
+            screenPref = n < 0 || n > OrderedScreens().Length ? 0 : n;
+            SaveWindowFile();
+            Program.Log("screen: " + (screenPref == 0 ? "button" : screenPref.ToString()));
+            if (!Native.IsIconic(Handle)) { Bounds = Placement(TrayAnchor(), true); PutOnTop(); }   // move the open board there now
+            SendScreens();
+        }
+
+        void SendScreens()
+        {
+            if (!webReady) return;
+            var list = new List<object>();
+            foreach (var o in ScreenOptions()) list.Add(new Dictionary<string, object> { { "value", o.Key }, { "label", o.Value } });
+            try { web.CoreWebView2.PostWebMessageAsJson(json.Serialize(new Dictionary<string, object> { { "type", "screens" }, { "current", screenPref }, { "options", list } })); } catch { }
+        }
+
         Rectangle Placement(Point anchor, bool fromTray)
         {
             var sc = Screen.FromPoint(anchor);
+            var all = OrderedScreens();
+            if (screenPref > 0 && screenPref <= all.Length && all[screenPref - 1].DeviceName != sc.DeviceName)
+                return CornerOf(all[screenPref - 1]);   // the chosen screen is not the button's: its bottom-right corner
             Rectangle wa = sc.WorkingArea, b = sc.Bounds;
             float s = Native.DpiOfPoint(anchor) / 96f;
             int gap = (int)(10 * s);
@@ -303,6 +366,18 @@ namespace AgentBoard
             else if (wa.Right < b.Right) x = wa.Right - w - gap;      // on the right
             x = Math.Max(wa.Left + gap, Math.Min(x, wa.Right - w - gap));
             return new Rectangle(x, y, w, h);
+        }
+
+        /// Bottom-right of a screen, above its taskbar (or below / beside it when the taskbar is elsewhere).
+        Rectangle CornerOf(Screen sc)
+        {
+            Rectangle wa = sc.WorkingArea, b = sc.Bounds;
+            float s = Native.DpiOfPoint(new Point(wa.Left + wa.Width / 2, wa.Top + wa.Height / 2)) / 96f;
+            int gap = (int)(10 * s);
+            int w = Math.Min((int)(logicalSize.Width * s), wa.Width - 2 * gap);
+            int h = Math.Min((int)(logicalSize.Height * s), wa.Height - 2 * gap);
+            int y = wa.Top > b.Top ? wa.Top + gap : wa.Bottom - h - gap;
+            return new Rectangle(wa.Right - w - gap, y, w, h);
         }
 
         void ShowBoard(Point anchor, bool fromTray)
@@ -401,12 +476,28 @@ namespace AgentBoard
             }
         }
 
+        int LoadScreenPref()
+        {
+            try
+            {
+                var d = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(Path.Combine(Config.Dir, "window.json")));
+                object v;
+                return d.TryGetValue("screen", out v) ? Convert.ToInt32(v) : 0;
+            }
+            catch { return 0; }
+        }
+
+        void SaveWindowFile()
+        {
+            try { File.WriteAllText(Path.Combine(Config.Dir, "window.json"), "{\"width\":" + logicalSize.Width + ",\"height\":" + logicalSize.Height + ",\"screen\":" + screenPref + "}"); } catch { }
+        }
+
         void SaveSize()
         {
             if (WindowState != FormWindowState.Normal) return;
             float s = DpiScale;
             logicalSize = new Size((int)(Width / s), (int)(Height / s));
-            try { File.WriteAllText(Path.Combine(Config.Dir, "window.json"), "{\"width\":" + logicalSize.Width + ",\"height\":" + logicalSize.Height + "}"); } catch { }
+            SaveWindowFile();
             // keep it standing on the taskbar after a resize from the top
             var r = Placement(new Point(Left + Width / 2, Bottom), false);
             Bounds = new Rectangle(Left, r.Top, Width, Height);
