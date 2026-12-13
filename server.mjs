@@ -57,6 +57,7 @@ function hostApp(row, apps) {
   const find = (id) => apps.find((a) => a.id === id && a.focusPid);
   if (row.source === 'cli') return apps.find((a) => a.kind === 'cli' && a.agent === row.agent && a.focusPid);
   if (row.source === 'editor') {
+    if (row.editor) return find(row.editor);
     if (/VS Code/.test(row.sourceLabel) || row.agent === 'vscode-copilot') return find('vscode');
     if (row.agent === 'cursor') return find('cursor');
     if (row.agent === 'antigravity') return find('antigravity-ide');
@@ -81,7 +82,7 @@ async function reopen(row) {
       return { ...r, message: args.length ? `${row.label} 세션을 새 터미널 창에서 이어 열었어요` : r.message };
     }
     if (row.source === 'editor') {
-      const app = /VS Code/.test(row.sourceLabel) || row.agent === 'vscode-copilot' ? 'vscode' : row.agent === 'cursor' ? 'cursor' : row.agent === 'antigravity' ? 'antigravity-ide' : row.agent === 'kiro' ? 'kiro' : null;
+      const app = row.editor || (row.agent === 'vscode-copilot' || /VS Code/.test(row.sourceLabel) ? 'vscode' : row.agent === 'cursor' ? 'cursor' : row.agent === 'antigravity' ? 'antigravity-ide' : row.agent === 'kiro' ? 'kiro' : null);
       if (app) return await launchApp(app, { cwd: row.cwd });
     }
     if (row.source === 'app') {
