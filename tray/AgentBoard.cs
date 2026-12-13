@@ -121,7 +121,9 @@ namespace AgentBoard
         bool polling, webReady, openAtStart, exiting;
         string badge = "";
         IntPtr trayIconHandle = IntPtr.Zero, overlayHandle = IntPtr.Zero;
-        DateTime hiddenAt = DateTime.MinValue, startedServerAt = DateTime.MinValue;
+        DateTime hiddenAt = DateTime.MinValue, startedServerAt = DateTime.MinValue, holdUntil = DateTime.MinValue;
+        int holdPid;
+        DateTime retookAt = DateTime.MinValue;
         Point lastAnchor;
         bool lastFromTray = true;
 
@@ -154,7 +156,21 @@ namespace AgentBoard
 
             poll.Interval = 5000;
             poll.Tick += delegate { Poll(); };
-            Deactivate += delegate { if (WindowState == FormWindowState.Normal) HideBoard(); };
+            Deactivate += delegate
+            {
+                if (Native.IsIconic(Handle)) return;
+                // The person clicked or typed somewhere else just now: close, as asked.
+                // Focus taken without their input (an app popping up, Orca showing a pane after a jump) is not
+                // that: keep the board open and take focus back, so a later click elsewhere still closes it.
+                bool jumpTarget = DateTime.Now < holdUntil && holdPid > 0 && Native.ForegroundPid() == holdPid;
+                bool elsewhere = !Bounds.Contains(Cursor.Position) || (ModifierKeys & Keys.Alt) != 0 || Native.WinKeyDown();
+                long idle = Native.MsSinceLastInput();
+                if (!jumpTarget && elsewhere && idle < 500) { Program.Log("close: focus to " + Native.ForegroundName() + " after input " + idle + " ms ago"); HideBoard(); return; }
+                Program.Log("keep open: focus taken by " + Native.ForegroundName() + (jumpTarget ? " (jump target)" : " without input (" + idle + " ms)"));
+                if ((DateTime.Now - retookAt).TotalSeconds < 2) return;   // an app that keeps grabbing focus: stay open, stop fighting
+                retookAt = DateTime.Now;
+                BeginInvoke(new Action(delegate { if (!Native.IsIconic(Handle)) PutOnTop(); }));
+            };
             ResizeEnd += delegate { SaveSize(); };
             Load += OnLoad;
             FormClosing += delegate(object s, FormClosingEventArgs e)
@@ -225,33 +241,44 @@ namespace AgentBoard
                 object type;
                 if (!d.TryGetValue("type", out type)) return;
                 if ("hide".Equals(type)) HideBoard();
-                else if ("focus".Equals(type)) { object pid; if (d.TryGetValue("pid", out pid)) FocusProcess(Convert.ToInt32(pid)); }
+                else if ("hold".Equals(type))
+                {
+                    object hp;
+                    holdPid = d.TryGetValue("pid", out hp) ? Convert.ToInt32(hp) : 0;
+                    holdUntil = DateTime.Now.AddSeconds(8);   // a jump is starting: that app may take focus meanwhile
+                }
+                else if ("focus".Equals(type)) { object pid; RaiseBehind(d.TryGetValue("pid", out pid) ? Convert.ToInt32(pid) : 0); }
             }
             catch { }
         }
 
-        void FocusProcess(int pid)
+        /// A jump: the target window comes up right behind the board, which stays open and keeps focus;
+        /// clicking that window (or anywhere else) then closes the board as usual.
+        void RaiseBehind(int pid)
         {
             try
             {
-                IntPtr h = Process.GetProcessById(pid).MainWindowHandle;
-                if (h == IntPtr.Zero) return;
-                if (Native.IsIconic(h)) Native.ShowWindow(h, 9);   // SW_RESTORE
-                Native.SetForegroundWindow(h);                     // allowed: the person just clicked in this window
-                hiddenAt = DateTime.Now;
-                Native.ShowWindow(Handle, 7);                      // SW_SHOWMINNOACTIVE: out of the way, without taking focus back
-                TopMost = false;
+                IntPtr h = pid > 0 ? Process.GetProcessById(pid).MainWindowHandle : IntPtr.Zero;
+                if (h != IntPtr.Zero)
+                {
+                    if (Native.IsIconic(h)) Native.ShowWindow(h, 4);   // SW_SHOWNOACTIVATE: restore without taking focus
+                    Native.SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);   // HWND_TOP, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+                }
             }
             catch { }
+            if (Native.IsIconic(Handle)) { holdUntil = DateTime.MinValue; return; }
+            PutOnTop();   // above the target, and focused again if the target took focus (Orca does when asked to show a pane)
+            holdUntil = DateTime.Now.AddMilliseconds(1500);   // the target may still take focus a moment later
         }
 
         // ---------- showing and hiding ----------
         void OnTrayClick(object sender, MouseEventArgs e)
         {
             if (e.Button != MouseButtons.Left) return;
+            Program.Log("tray icon: click");
             // A click on the icon first takes focus from an open board (which then hides): that click means "close".
             if ((DateTime.Now - hiddenAt).TotalMilliseconds < 400) return;
-            if (WindowState == FormWindowState.Normal) HideBoard();
+            if (!Native.IsIconic(Handle)) HideBoard();
             else ShowBoard(Cursor.Position, true);
         }
 
@@ -283,23 +310,32 @@ namespace AgentBoard
             lastAnchor = anchor;
             lastFromTray = fromTray;
             var r = Placement(anchor, fromTray);
-            if (WindowState == FormWindowState.Minimized)
+            if (Native.IsIconic(Handle))
             {
                 Native.SetNormalBounds(Handle, r);
                 Native.ShowWindow(Handle, 9);   // SW_RESTORE
             }
             else Bounds = r;
+            PutOnTop();
+            if (webReady) { try { web.CoreWebView2.PostWebMessageAsString("shown"); } catch { } }
+        }
+
+        /// Above every other window, focused (the board closes when it loses focus, so it must have it).
+        void PutOnTop()
+        {
             TopMost = true;
+            Native.SetWindowPos(Handle, (IntPtr)(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040);   // HWND_TOPMOST, NOSIZE | NOMOVE | SHOWWINDOW
+            if (Native.GetForegroundWindow() != Handle) Native.ForceForeground(Handle);
             Activate();
-            Native.SetForegroundWindow(Handle);
-            if (webReady) { web.Focus(); try { web.CoreWebView2.PostWebMessageAsString("shown"); } catch { } }
+            if (webReady) web.Focus();
         }
 
         void HideBoard()
         {
-            if (WindowState == FormWindowState.Minimized) return;
+            if (Native.IsIconic(Handle)) return;
             hiddenAt = DateTime.Now;
             TopMost = false;
+            Native.SetWindowPos(Handle, (IntPtr)(-2), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);   // HWND_NOTOPMOST
             WindowState = FormWindowState.Minimized;
         }
 
@@ -307,21 +343,22 @@ namespace AgentBoard
         {
             if (m.Msg == Program.ShowMessage)
             {
-                if (WindowState == FormWindowState.Normal) HideBoard(); else ShowBoard(Cursor.Position, false);
+                if (!Native.IsIconic(Handle)) HideBoard(); else ShowBoard(Cursor.Position, false);
                 return;
             }
             if (m.Msg == TaskbarCreated) { InitTaskbar(); ApplyBadge(true); }
             if (m.Msg == WM_SYSCOMMAND)
             {
                 int cmd = m.WParam.ToInt32() & 0xFFF0;
-                if (cmd == SC_RESTORE && WindowState == FormWindowState.Minimized)
+                if (cmd == SC_RESTORE) Program.Log("taskbar button: restore" + (Native.IsIconic(Handle) ? "" : " (already open)"));
+                if (cmd == SC_RESTORE && Native.IsIconic(Handle))
                 {
                     // The taskbar button: a click right after the board hid itself (it lost focus to that click) means "close".
-                    if ((DateTime.Now - hiddenAt).TotalMilliseconds < 400) return;
+                    if ((DateTime.Now - hiddenAt).TotalMilliseconds < 400) { Program.Log("taskbar button: closing click"); return; }
                     var anchor = Cursor.Position;
                     Native.SetNormalBounds(Handle, Placement(anchor, false));
                     base.WndProc(ref m);
-                    TopMost = true;
+                    PutOnTop();
                     if (webReady) { try { web.CoreWebView2.PostWebMessageAsString("shown"); } catch { } }
                     return;
                 }
@@ -527,6 +564,49 @@ namespace AgentBoard
         [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int pid);
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int cmd);
+        [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
+        [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+        [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool attach);
+        [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+        [StructLayout(LayoutKind.Sequential)] struct LASTINPUTINFO { public int size; public uint time; }
+        [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
+        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+        public static bool WinKeyDown() { return (GetAsyncKeyState(0x5B) & 0x8000) != 0 || (GetAsyncKeyState(0x5C) & 0x8000) != 0; }
+
+        /// Milliseconds since the person last pressed a key or moved / clicked the mouse.
+        public static long MsSinceLastInput()
+        {
+            var li = new LASTINPUTINFO();
+            li.size = Marshal.SizeOf(typeof(LASTINPUTINFO));
+            if (!GetLastInputInfo(ref li)) return 0;
+            return (uint)Environment.TickCount - li.time;
+        }
+
+        public static string ForegroundName()
+        {
+            try { return Process.GetProcessById(ForegroundPid()).ProcessName; } catch { return "?"; }
+        }
+
+        /// The process that owns the foreground window.
+        public static int ForegroundPid()
+        {
+            uint pid;
+            GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+            return (int)pid;
+        }
+        [DllImport("user32.dll", EntryPoint = "GetWindowThreadProcessId")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+
+        /// Takes the foreground back from whatever window has it, by sharing its input queue for a moment
+        /// (Windows refuses a plain SetForegroundWindow once another app holds the foreground).
+        public static void ForceForeground(IntPtr h)
+        {
+            uint fg = GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero), me = GetCurrentThreadId();
+            if (fg == 0 || fg == me) { SetForegroundWindow(h); return; }
+            AttachThreadInput(me, fg, true);
+            try { BringWindowToTop(h); SetForegroundWindow(h); } finally { AttachThreadInput(me, fg, false); }
+        }
         [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h);
         [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hWnd);

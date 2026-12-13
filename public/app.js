@@ -217,10 +217,18 @@ async function act(busyKey, fn) {
     render()
   }
 }
-/** Go to a session or an app: the server moves Orca or names the window; the taskbar app brings it forward. */
-async function go(kind, body) {
-  const r = await api('POST', kind === 'app' ? '/api/focus-app' : '/api/focus', { ...body, bring: !host })
-  if (r.ok && r.pid && host) tell({ type: 'focus', pid: r.pid })
+/** Go to a session or an app: the server moves Orca or names the window; the taskbar app raises that
+ *  window behind the pop-up, which stays open. "hold" names the app that may take focus meanwhile
+ *  (Orca does when asked to show a pane): only that app's taking focus does not close the pop-up. */
+const orcaPid = () => (state.data?.pcs || []).find((p) => p.local)?.apps.find((x) => x.id === 'orca')?.focusPid || 0
+async function go(kind, body, expectPid = 0) {
+  if (expectPid) tell({ type: 'hold', pid: expectPid })
+  let r
+  try {
+    r = await api('POST', kind === 'app' ? '/api/focus-app' : '/api/focus', { ...body, bring: !host })
+  } finally {
+    tell({ type: 'focus', pid: r?.ok && r.pid ? r.pid : 0 })
+  }
   return r
 }
 async function savePrefs(next) {
@@ -276,7 +284,7 @@ function agentRow(a) {
   const id = `${a.pc}|${a.key}`
   const open = state.open.has(id)
   const canGo = a.local && a.state !== 'closed'
-  const goNow = (e) => { e.stopPropagation(); act(`go:${id}`, () => go('row', { pc: a.pc, key: a.key })) }
+  const goNow = (e) => { e.stopPropagation(); act(`go:${id}`, () => go('row', { pc: a.pc, key: a.key }, a.orca ? orcaPid() : a.hostPid || 0)) }
   const row = el('div', {
     class: `row${open ? ' open' : ''}${a.state === 'closed' ? ' dim' : ''}`, tabindex: '0', role: 'button', 'aria-expanded': String(open),
     onclick: () => { open ? state.open.delete(id) : state.open.add(id); render() },
@@ -290,7 +298,7 @@ function agentRow(a) {
     a.auto ? el('span', { class: 'tag auto' }, '자동') : null),
   el('div', { class: 'side' },
     el('span', { class: 'when', title: clock(a.updatedAt) }, ago(a.updatedAt)),
-    canGo ? el('button', { class: 'icon-btn sm go', title: a.orca ? 'Orca에서 이 세션으로 이동' : '이 창을 앞으로', 'aria-label': '이동', onclick: goNow, disabled: state.busy.has(`go:${id}`) }, svg('go')) : null))
+    canGo ? el('button', { class: 'go-btn', title: a.orca ? 'Orca에서 이 세션으로 이동' : '이 창을 앞으로', 'aria-label': '이동', onclick: goNow, disabled: state.busy.has(`go:${id}`) }, svg('go')) : null))
   if (!open) return [row]
   const t = a.tokens
   return [row, el('div', { class: 'detail' },
@@ -342,7 +350,7 @@ function renderApps() {
         sec.append(el('div', { class: 'app-row' },
           el('span', { class: 'frame' }, logo(APP_BRAND[a.id] || a.id, a.label)),
           el('div', {}, el('div', { class: 'name' }, a.label), el('div', { class: 'meta' }, meta.filter(Boolean).join(' · '))),
-          p.local && a.focusPid ? el('button', { class: 'btn', disabled: state.busy.has(k), onclick: () => act(k, () => go('app', { pc: p.pc, appId: a.id })) }, '앞으로') : null))
+          p.local && a.focusPid ? el('button', { class: 'btn', disabled: state.busy.has(k), onclick: () => act(k, () => go('app', { pc: p.pc, appId: a.id }, a.focusPid)) }, '앞으로') : null))
       }
       out.push(sec)
     }
