@@ -290,7 +290,7 @@ function agentRow(a) {
   const row = el('div', {
     class: `row${open ? ' open' : ''}${a.state === 'closed' ? ' dim' : ''}`, tabindex: '0', role: 'button', 'aria-expanded': String(open),
     onclick: () => { open ? state.open.delete(id) : state.open.add(id); render() },
-    onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click() } }
+    onkeydown: (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); e.currentTarget.click() } }
   },
   logo(a.agent, a.label),
   el('div', { class: 'body' },
@@ -332,7 +332,7 @@ function chatBox(a) {
     if (!text) return
     act(k, async () => {
       const r = await api('POST', '/api/send', { pc: a.pc, key: a.key, text, now })
-      if (r.ok) { state.drafts[a.key] = ''; setTimeout(() => loadConvo(a.key), 800) }
+      if (r.ok) { const cur = (state.drafts[a.key] || '').trimStart(); state.drafts[a.key] = cur.startsWith(text) ? cur.slice(text.length).trimStart() : cur; setTimeout(() => loadConvo(a.key), 800) }
       return r
     })
   }
@@ -343,7 +343,7 @@ function chatBox(a) {
   const box = el('textarea', {
     class: 'chat-input', rows: '2', placeholder: a.orca.kind === 'chat' ? '메시지 보내기 (Enter 보내기, Shift+Enter 줄바꿈)' : '터미널에 입력해 보내기 (Enter)', 'data-input': a.key,
     oninput: (e) => { state.drafts[a.key] = e.target.value },
-    onkeydown: (e) => { e.stopPropagation(); if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(false) } },
+    onkeydown: (e) => { if (e.key !== 'Escape') e.stopPropagation(); if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(false) } },
     onclick: (e) => e.stopPropagation()
   })
   box.value = state.drafts[a.key] || ''
@@ -354,12 +354,16 @@ function chatBox(a) {
         el('button', { class: 'btn', disabled: state.busy.has(k) || a.state !== 'working', title: '지금 하는 일에 바로 반영돼요 (작업 중일 때만)', onclick: () => send(true) }, '끼어들기'))))
 }
 async function loadConvo(key) {
-  const c = state.convo.get(key) || {}
-  try { const r = await api('GET', `/api/conversation?key=${encodeURIComponent(key)}`); c.entries = r.entries || []; c.error = r.ok === false ? r.error : '' } catch (err) { c.entries = c.entries || []; c.error = err.message }
+  const c = state.convo.get(key) || { entries: null, error: '' }
+  if (c.loading) return   // a slow read still running: no second one on top of it
+  c.loading = true
   state.convo.set(key, c)
-  render()
+  const before = JSON.stringify([c.entries, c.error])
+  try { const r = await api('GET', `/api/conversation?key=${encodeURIComponent(key)}`); c.entries = r.entries || []; c.error = r.ok === false ? r.error : '' } catch (err) { c.entries = c.entries || []; c.error = err.message } finally { c.loading = false }
+  if (JSON.stringify([c.entries, c.error]) !== before) render()
 }
 setInterval(() => {
+  if (state.hidden || document.visibilityState !== 'visible') return
   for (const id of state.open) {
     const [pc, ...rest] = id.split('|'); const key = rest.join('|')
     const p = (state.data?.pcs || []).find((x) => x.pc === pc && x.local)
@@ -372,7 +376,7 @@ function renderWork() {
   return STATES.map((s) => {
     const list = rows.filter((a) => a.state === s.id)
     const sec = el('section', { class: 'sec' }, el('div', { class: 'sec-h' }, el('span', { class: `dot ${s.id}` }), s.label, el('span', { class: 'count' }, String(list.length)), el('span', { class: 'grow' }),
-      s.id === 'closed' ? el('select', { 'aria-label': '닫힌 세션 기간', onchange: (e) => savePrefs({ closedRange: e.target.value }), onclick: (e) => e.stopPropagation() },
+      s.id === 'closed' ? el('select', { 'aria-label': '닫힌 세션 기간', onchange: (e) => { e.target.blur(); void savePrefs({ closedRange: e.target.value }) }, onclick: (e) => e.stopPropagation() },
         ...RANGES.map(([v, t]) => el('option', { value: v, selected: state.prefs.closedRange === v }, t))) : null))
     if (!list.length) sec.append(el('div', { class: 'empty' }, s.empty))
     const limit = s.page && !state.more[s.id] ? s.page : Infinity
@@ -536,7 +540,8 @@ function renderUsage() {
 
 // ---------- settings menu ----------
 let menu = null
-function closeMenu() { menu?.remove(); menu = null }
+let menuAway = null
+function closeMenu() { menu?.remove(); menu = null; if (menuAway) { document.removeEventListener('click', menuAway); menuAway = null } }
 function openMenu(anchor) {
   if (menu) return closeMenu()
   const box = (key, text) => el('label', {}, el('input', { type: 'checkbox', checked: !!state.prefs[key], onchange: (e) => savePrefs({ [key]: e.target.checked }) }), text)
@@ -557,11 +562,15 @@ function openMenu(anchor) {
   const r = anchor.getBoundingClientRect()
   menu.style.top = `${r.bottom + 4}px`
   menu.style.right = `${Math.max(8, window.innerWidth - r.right)}px`
-  setTimeout(() => document.addEventListener('click', (e) => { if (menu && !menu.contains(e.target)) closeMenu() }, { once: true }), 0)
+  menuAway = (e) => { if (menu && !menu.contains(e.target)) closeMenu() }
+  const away = menuAway
+  setTimeout(() => { if (menuAway === away) document.addEventListener('click', away) }, 0)
 }
 
 // ---------- render ----------
 function render() {
+  if (state.composing || document.activeElement?.tagName === 'SELECT') { state.renderLater = true; return }
+  state.renderLater = false
   renderHeader()
   paintRefresh()
   renderStrip()
@@ -588,13 +597,23 @@ $('close').replaceChildren(svg('close'))
 $('close').hidden = !host
 $('close').addEventListener('click', () => tell({ type: 'hide' }))
 $('strip').addEventListener('click', () => { state.tab = 'usage'; void savePrefs({ tab: 'usage' }) })
+document.addEventListener('compositionstart', () => { state.composing = true })
+document.addEventListener('compositionend', () => { state.composing = false; if (state.renderLater) setTimeout(render, 0) })
+document.addEventListener('focusout', (e) => { if (e.target?.tagName === 'SELECT' && state.renderLater) setTimeout(render, 0) })
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (menu) closeMenu(); else tell({ type: 'hide' }) } })
 host?.addEventListener('message', (e) => {
-  if (e.data === 'shown') void sync(true)
+  if (e.data === 'shown') {
+    state.hidden = false
+    // the host focusing the page lands on the first button with a keyboard ring: start without one
+    const f = document.activeElement
+    if (f && f.tagName === 'BUTTON') f.blur()
+    void sync(true)
+  }
+  else if (e.data === 'hidden') state.hidden = true
   else if (e.data && e.data.type === 'screens') state.screens = { current: e.data.current, options: e.data.options || [] }
 })
 tell({ type: 'screens?' })
-setInterval(() => { if (document.visibilityState === 'visible') void sync() }, 5000)
+setInterval(() => { if (!state.hidden && document.visibilityState === 'visible') void sync() }, 5000)
 setInterval(() => { if (!state.loading) render() }, 30_000)
 render()
 void sync()

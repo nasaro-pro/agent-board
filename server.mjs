@@ -15,7 +15,7 @@ import { ROOT, HUB, HOST, STATE, PORT } from './lib/paths.mjs';
 import { log, pidAlive, HttpError } from './lib/util.mjs';
 import { getLive, refresh, snapshot, automationRequest, startLive } from './lib/live.mjs';
 import { observe, trayState, getPrefs, setPrefs } from './lib/events.mjs';
-import { showInOrca, sendToAgent, readAgent, startOrca } from './lib/orca.mjs';
+import { showInOrca, reopenInOrca, sendToAgent, readAgent, startOrca } from './lib/orca.mjs';
 import { launchApp, openInEditor } from './lib/apps.mjs';
 
 const VERSION = '1.0.0';
@@ -34,8 +34,12 @@ fs.mkdirSync(STATE, { recursive: true });
     } catch { /* not answering: take over */ }
   }
 }
-fs.writeFileSync(PID_FILE, JSON.stringify({ pid: process.pid, port: PORT }));
-process.on('exit', () => { try { if (JSON.parse(fs.readFileSync(PID_FILE, 'utf8')).pid === process.pid) fs.rmSync(PID_FILE); } catch { /* gone */ } });
+// The pid file is written once this copy holds the port (server.listen below): a copy that cannot listen
+// (another one still has the port but was slow to answer) must leave the running one's file alone.
+const claimPidFile = () => {
+  fs.writeFileSync(PID_FILE, JSON.stringify({ pid: process.pid, port: PORT }));
+  process.on('exit', () => { try { if (JSON.parse(fs.readFileSync(PID_FILE, 'utf8')).pid === process.pid) fs.rmSync(PID_FILE); } catch { /* gone */ } });
+};
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(sig, () => process.exit(0));
 process.on('uncaughtException', (e) => log(`uncaught: ${e.stack || e.message}`));
 process.on('unhandledRejection', (e) => log(`unhandled: ${e?.stack || e}`));
@@ -80,7 +84,8 @@ const CLI_APP = { claude: 'claude-cli', codex: 'codex-cli', copilot: 'copilot-cl
 async function reopen(row) {
   try {
     if (row.source === 'cli') {
-      const args = row.sessionId && RESUME[row.agent] ? RESUME[row.agent](row.sessionId) : [];
+      // the id goes into a command line: only an id-shaped one
+      const args = /^[A-Za-z0-9_-]{6,100}$/.test(row.sessionId || '') && RESUME[row.agent] ? RESUME[row.agent](row.sessionId) : [];
       const r = await launchApp(CLI_APP[row.agent], { cwd: row.cwd, args });
       return { ...r, message: args.length ? `${row.label} 세션을 새 터미널 창에서 이어 열었어요` : r.message };
     }
@@ -109,6 +114,11 @@ async function focusRow({ pc, key, bring }) {
     how = 'orca';
     if (!s.apps.some((a) => a.id === 'orca' && a.running)) await startOrca();
     r = { ...(await showInOrca(row.orca)), pid: s.apps.find((a) => a.id === 'orca' && a.running)?.focusPid || 0 };
+  } else if (row.state === 'closed' && row.source === 'orca') {
+    // an Orca chat whose tab was closed: Orca opens it again, by the session Orca's database links it to
+    how = 'orca reopen';
+    if (!s.apps.some((a) => a.id === 'orca' && a.running)) await startOrca();
+    r = { ...(await reopenInOrca(row.sessionId)), pid: s.apps.find((a) => a.id === 'orca' && a.running)?.focusPid || 0 };
   } else if (row.state === 'closed') {
     how = 'reopen';
     r = await reopen(row);
@@ -159,7 +169,10 @@ async function readBody(req) {
   const chunks = [];
   let size = 0;
   for await (const c of req) { size += c.length; if (size > 256 * 1024) throw new HttpError(413, '요청이 너무 커요'); chunks.push(c); }
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { throw new HttpError(400, 'JSON이 아니에요'); }
+  let body;
+  try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { throw new HttpError(400, 'JSON이 아니에요'); }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'JSON 객체로 보내 주세요');
+  return body;
 }
 const s = (v) => String(v ?? '');
 const routes = {
@@ -213,7 +226,9 @@ async function handle(req, res) {
     }
   }
   if (req.method !== 'GET') return send(res, 405, { error: '허용되지 않는 요청이에요' });
-  let file = path.normalize(path.join(PUBLIC, decodeURIComponent(p)));
+  let rel;
+  try { rel = decodeURIComponent(p); } catch { return send(res, 400, { error: '주소가 잘못됐어요' }); }
+  let file = path.normalize(path.join(PUBLIC, rel));
   if (!file.startsWith(PUBLIC + path.sep) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(PUBLIC, 'index.html');
   return send(res, 200, fs.readFileSync(file), TYPES[path.extname(file)] || 'application/octet-stream');
 }
@@ -222,6 +237,7 @@ const server = http.createServer((req, res) => { handle(req, res).catch((e) => {
 server.keepAliveTimeout = 5000;
 server.on('error', (e) => { log(`cannot listen on 127.0.0.1:${PORT}: ${e.message}`); console.error(e.message); process.exit(1); });
 server.listen(PORT, '127.0.0.1', () => {
+  claimPidFile();
   log(`started pid ${process.pid} on http://127.0.0.1:${PORT}${HUB ? ` (hub ${HUB})` : ' (no hub)'}`);
   console.log(`agent-board: http://127.0.0.1:${PORT}`);
   startLive();

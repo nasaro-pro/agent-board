@@ -17,6 +17,10 @@ Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.Comm
 Unregister-ScheduledTask -TaskName 'AgentBoard' -Confirm:$false -ErrorAction SilentlyContinue
 Remove-Item (Join-Path ([Environment]::GetFolderPath('Programs')) 'Agent Board.lnk') -ErrorAction SilentlyContinue
 & node --no-warnings (Join-Path $root 'lib\statusline.mjs') --unwrap
-Start-Sleep -Milliseconds 500
-Remove-Item $out -Recurse -Force -ErrorAction SilentlyContinue
+# WebView2's helper processes can hold the data folder for a few seconds after the app quits: retry
+for ($i = 0; $i -lt 20 -and (Test-Path $out); $i++) {
+  Start-Sleep -Milliseconds 500
+  Remove-Item $out -Recurse -Force -ErrorAction SilentlyContinue
+}
+if (Test-Path $out) { Write-Host "Could not delete $out (still in use). Delete it after signing out and in again." }
 Write-Host 'agent-board removed. Unpin the taskbar button if it is still there.'

@@ -126,8 +126,17 @@ namespace AgentBoard
         DateTime hiddenAt = DateTime.MinValue, startedServerAt = DateTime.MinValue, holdUntil = DateTime.MinValue;
         int holdPid;
         DateTime retookAt = DateTime.MinValue;
+        int retakes;                       // focus taken back in a row, without the person doing anything
+        readonly System.Windows.Forms.Timer retake = new System.Windows.Forms.Timer { Interval = 2000 };
         Point lastAnchor;
         bool lastFromTray = true;
+        // clicks anywhere while the board is open (a low-level mouse hook): a click outside closes it, whether
+        // or not it still has focus; moving the mouse does not
+        IntPtr mouseHook = IntPtr.Zero;
+        Native.LowLevelProc hookProc;      // kept alive: Windows calls it after HookClicks returns
+        int lastDownTick;
+        Point lastDownAt;
+        bool sawDown;
 
         public BoardForm(bool show)
         {
@@ -177,18 +186,26 @@ namespace AgentBoard
             Deactivate += delegate
             {
                 if (Native.IsIconic(Handle)) return;
-                // The person clicked or typed somewhere else just now: close, as asked.
-                // Focus taken without their input (an app popping up, Orca showing a pane after a jump) is not
-                // that: keep the board open and take focus back, so a later click elsewhere still closes it.
+                // The person clicked somewhere else just now, or switched with Alt / Win: close, as asked.
+                // Focus taken without that (an app popping up, Orca showing a pane after a jump) is not: keep the
+                // board open and take focus back. The click hook tells clicks from mere mouse moves; without it,
+                // any input with the pointer outside counts.
                 bool jumpTarget = DateTime.Now < holdUntil && holdPid > 0 && Native.ForegroundPid() == holdPid;
-                bool elsewhere = !Bounds.Contains(Cursor.Position) || (ModifierKeys & Keys.Alt) != 0 || Native.WinKeyDown();
                 long idle = Native.MsSinceLastInput();
-                if (!jumpTarget && elsewhere && idle < 500) { Program.Log("close: focus to " + Native.ForegroundName() + " after input " + idle + " ms ago"); HideBoard(); return; }
-                Program.Log("keep open: focus taken by " + Native.ForegroundName() + (jumpTarget ? " (jump target)" : " without input (" + idle + " ms)"));
-                if ((DateTime.Now - retookAt).TotalSeconds < 2) return;   // an app that keeps grabbing focus: stay open, stop fighting
-                retookAt = DateTime.Now;
-                BeginInvoke(new Action(delegate { if (!Native.IsIconic(Handle)) PutOnTop(); }));
+                bool keyed = idle < 500 && ((ModifierKeys & Keys.Alt) != 0 || Native.WinKeyDown());
+                bool clicked = mouseHook != IntPtr.Zero ? ClickedOutside(1500) : idle < 500 && !Bounds.Contains(Cursor.Position);
+                if (!jumpTarget && (clicked || keyed)) { Program.Log("close: focus to " + Native.ForegroundName() + (keyed ? " (Alt/Win)" : " after a click outside")); HideBoard(); return; }
+                Program.Log("keep open: focus taken by " + Native.ForegroundName() + (jumpTarget ? " (jump target)" : " without a click (" + idle + " ms)"));
+                RetakeFocus();
             };
+            retake.Tick += delegate
+            {
+                retake.Stop();
+                if (Native.IsIconic(Handle) || Native.GetForegroundWindow() == Handle) return;
+                retookAt = DateTime.Now;
+                PutOnTop();
+            };
+            FormClosed += delegate { HookClicks(false); };
             ResizeEnd += delegate { SaveSize(); };
             Load += OnLoad;
             FormClosing += delegate(object s, FormClosingEventArgs e)
@@ -297,7 +314,7 @@ namespace AgentBoard
                         if (wasMin) Native.ShowWindow(h, 9);   // SW_RESTORE
                         Native.ForceForeground(h);
                         Program.Log("jump: brought up " + p.ProcessName + (wasMin ? " (was minimised)" : "")
-                            + (Native.IsIconic(h) ? " - still minimised" : "") + (Native.GetForegroundWindow() == h ? "" : " - not in front"));
+                            + (Native.IsIconic(h) ? " - still minimised" : "") + (Native.ForegroundPid() == pid ? "" : " - not in front (" + Native.ForegroundName() + " is)"));
                     }
                     else Program.Log("jump: " + p.ProcessName + " has no window to raise");
                 }
@@ -353,7 +370,8 @@ namespace AgentBoard
             screenPref = n < 0 || n > OrderedScreens().Length ? 0 : n;
             SaveWindowFile();
             Program.Log("screen: " + (screenPref == 0 ? "button" : screenPref.ToString()));
-            if (!Native.IsIconic(Handle)) { Bounds = Placement(TrayAnchor(), true); PutOnTop(); }   // move the open board there now
+            // move the open board there now, measured from the button it was opened from
+            if (!Native.IsIconic(Handle)) { bool fromTray = lastAnchor.IsEmpty || lastFromTray; Bounds = Placement(lastAnchor.IsEmpty ? TrayAnchor() : lastAnchor, fromTray); PutOnTop(); }
             SendScreens();
         }
 
@@ -412,9 +430,64 @@ namespace AgentBoard
             if (webReady) { try { web.CoreWebView2.PostWebMessageAsString("shown"); } catch { } }
         }
 
+        /// Focus taken without the person's input: take it back, but not in a tug of war with an app that keeps
+        /// grabbing it (then once more 2 s later, and after three in a row leave it; a click outside still closes).
+        void RetakeFocus()
+        {
+            if ((DateTime.Now - retookAt).TotalSeconds > 10) retakes = 0;
+            if (retakes >= 3) return;
+            retakes++;
+            if ((DateTime.Now - retookAt).TotalSeconds < 2) { retake.Stop(); retake.Start(); return; }
+            retookAt = DateTime.Now;
+            BeginInvoke(new Action(delegate { if (!Native.IsIconic(Handle)) PutOnTop(); }));
+        }
+
+        bool ClickedOutside(int withinMs)
+        {
+            return sawDown && unchecked(Environment.TickCount - lastDownTick) < withinMs && !Bounds.Contains(lastDownAt);
+        }
+
+        void HookClicks(bool on)
+        {
+            if (on && mouseHook == IntPtr.Zero)
+            {
+                if (hookProc == null) hookProc = OnLowLevelMouse;
+                sawDown = false;
+                retakes = 0;   // the board was just opened
+                mouseHook = Native.SetWindowsHookEx(14, hookProc, Native.GetModuleHandle(null), 0);   // WH_MOUSE_LL
+                if (mouseHook == IntPtr.Zero) Program.Log("click hook: not available (" + Marshal.GetLastWin32Error() + ")");
+            }
+            else if (!on && mouseHook != IntPtr.Zero)
+            {
+                Native.UnhookWindowsHookEx(mouseHook);
+                mouseHook = IntPtr.Zero;
+            }
+        }
+
+        IntPtr OnLowLevelMouse(int code, IntPtr w, IntPtr l)
+        {
+            // must return fast: every mouse event on the PC waits for it
+            if (code >= 0)
+            {
+                int msg = w.ToInt32();
+                if (msg == 0x201 || msg == 0x204 || msg == 0x207 || msg == 0x20B)   // left / right / middle / X button down
+                {
+                    var info = (Native.MouseHookInfo)Marshal.PtrToStructure(l, typeof(Native.MouseHookInfo));
+                    lastDownTick = Environment.TickCount;
+                    lastDownAt = new Point(info.X, info.Y);
+                    sawDown = true;
+                    // the board on top but without focus (an app took it): a click outside still closes it
+                    if (!Bounds.Contains(lastDownAt) && Native.GetForegroundWindow() != Handle)
+                        BeginInvoke(new Action(delegate { if (!Native.IsIconic(Handle) && Native.GetForegroundWindow() != Handle) { Program.Log("close: click outside while " + Native.ForegroundName() + " had focus"); HideBoard(); } }));
+                }
+            }
+            return Native.CallNextHookEx(mouseHook, code, w, l);
+        }
+
         /// Above every other window, focused (the board closes when it loses focus, so it must have it).
         void PutOnTop()
         {
+            HookClicks(true);
             TopMost = true;
             Native.SetWindowPos(Handle, (IntPtr)(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040);   // HWND_TOPMOST, NOSIZE | NOMOVE | SHOWWINDOW
             if (Native.GetForegroundWindow() != Handle) Native.ForceForeground(Handle);
@@ -426,6 +499,9 @@ namespace AgentBoard
         {
             if (Native.IsIconic(Handle)) return;
             hiddenAt = DateTime.Now;
+            HookClicks(false);
+            retake.Stop();
+            if (webReady) { try { web.CoreWebView2.PostWebMessageAsString("hidden"); } catch { } }
             TopMost = false;
             Native.SetWindowPos(Handle, (IntPtr)(-2), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);   // HWND_NOTOPMOST
             WindowState = FormWindowState.Minimized;
@@ -448,13 +524,22 @@ namespace AgentBoard
                     // The taskbar button: a click right after the board hid itself (it lost focus to that click) means "close".
                     if ((DateTime.Now - hiddenAt).TotalMilliseconds < 400) { Program.Log("taskbar button: closing click"); return; }
                     var anchor = Cursor.Position;
+                    lastAnchor = anchor;
+                    lastFromTray = false;
                     Native.SetNormalBounds(Handle, Placement(anchor, false));
                     base.WndProc(ref m);
                     PutOnTop();
                     if (webReady) { try { web.CoreWebView2.PostWebMessageAsString("shown"); } catch { } }
                     return;
                 }
-                if (cmd == SC_MINIMIZE) { hiddenAt = DateTime.Now; TopMost = false; }
+                if (cmd == SC_MINIMIZE)
+                {
+                    hiddenAt = DateTime.Now;
+                    TopMost = false;
+                    HookClicks(false);
+                    retake.Stop();
+                    if (webReady) { try { web.CoreWebView2.PostWebMessageAsString("hidden"); } catch { } }
+                }
             }
             if (m.Msg == WM_NCHITTEST)
             {
@@ -517,7 +602,7 @@ namespace AgentBoard
             SaveWindowFile();
             // keep it standing on the taskbar after a resize from the top
             var r = Placement(new Point(Left + Width / 2, Bottom), false);
-            Bounds = new Rectangle(Left, r.Top, Width, Height);
+            Bounds = new Rectangle(Left, r.Top, Width, r.Height);   // never taller than the screen above its taskbar
         }
 
         // ---------- server ----------
@@ -534,7 +619,7 @@ namespace AgentBoard
                 psi.WindowStyle = ProcessWindowStyle.Hidden;
                 psi.WorkingDirectory = cfg.Root;
                 psi.EnvironmentVariables["AGENT_BOARD_PORT"] = cfg.Port.ToString();
-                Process.Start(psi);   // a second copy exits by itself when one already answers
+                using (Process.Start(psi)) { }   // a second copy exits by itself when one already answers
             }
             catch { }
         }
@@ -562,7 +647,9 @@ namespace AgentBoard
                 int working = Convert.ToInt32(d["working"]), attention = Convert.ToInt32(d["attention"]);
                 string tip = d["tooltip"] as string ?? "에이전트 현황";
                 SetBadge(attention > 0 ? "a" + attention : working > 0 ? "w" + working : "idle");
-                tray.Text = tip.Length > 127 ? tip.Substring(0, 126) + "…" : tip;
+                // NotifyIcon.Text throws past 63 characters here (.NET Framework): that once failed every poll,
+                // so no notification ever showed and the server was started again and again
+                try { tray.Text = tip.Length > 63 ? tip.Substring(0, 62) + "…" : tip; } catch (Exception ex) { Program.Log("tooltip: " + ex.Message); }
                 var events = d["events"] as ArrayList;
                 if (seq >= 0 && events != null && events.Count > 0)
                 {
@@ -571,12 +658,14 @@ namespace AgentBoard
                     string text = Convert.ToString(last["body"]);
                     if (events.Count > 1) text += " (외 " + (events.Count - 1) + "개)";
                     tray.ShowBalloonTip(6000, title, text.Length > 0 ? text : title, "attention".Equals(last["kind"]) ? ToolTipIcon.Warning : ToolTipIcon.Info);
+                    Program.Log("notify: " + title + (events.Count > 1 ? " (+" + (events.Count - 1) + ")" : ""));
                 }
                 seq = Convert.ToInt32(d["seq"]);
             }
-            catch
+            catch (Exception ex)
             {
                 failures++;
+                if (failures == 2) Program.Log("status: " + ex.GetType().Name + ": " + ex.Message);
                 if (failures >= 2) { SetBadge("error"); EnsureServer(false); }
             }
             finally { polling = false; }
@@ -681,6 +770,13 @@ namespace AgentBoard
         [StructLayout(LayoutKind.Sequential)] struct LASTINPUTINFO { public int size; public uint time; }
         [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+        public delegate IntPtr LowLevelProc(int code, IntPtr w, IntPtr l);
+        [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr SetWindowsHookEx(int id, LowLevelProc fn, IntPtr module, uint thread);
+        [DllImport("user32.dll")] public static extern bool UnhookWindowsHookEx(IntPtr hook);
+        [DllImport("user32.dll")] public static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr w, IntPtr l);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetModuleHandle(string name);
+        /// MSLLHOOKSTRUCT (the point is in per-monitor screen pixels, like the form's bounds)
+        [StructLayout(LayoutKind.Sequential)] public struct MouseHookInfo { public int X, Y; public uint MouseData, Flags, Time; public IntPtr Extra; }
         public static bool WinKeyDown() { return (GetAsyncKeyState(0x5B) & 0x8000) != 0 || (GetAsyncKeyState(0x5C) & 0x8000) != 0; }
 
         /// Milliseconds since the person last pressed a key or moved / clicked the mouse.

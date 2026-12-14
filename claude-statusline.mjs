@@ -51,7 +51,8 @@ if (arg) {
     const bare = inner.replace(/^"(.*)"$/, '$1');
     const isScript = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bare) && !/\s--?\w/.test(bare) && fs.existsSync(bare);
     const r = isScript
-      ? spawnSync('cmd.exe', ['/d', '/c', bare.replace(/\//g, '\\')], { input, timeout: 8000, windowsHide: true, maxBuffer: 1024 * 1024 })
+      // quoted once more for cmd (/s strips only the outer pair): a path with ( or & stays one path
+      ? spawnSync('cmd.exe', ['/d', '/s', '/c', `""${bare.replace(/\//g, '\\')}""`], { input, timeout: 8000, windowsHide: true, maxBuffer: 1024 * 1024, windowsVerbatimArguments: true })
       : spawnSync(inner, { input, shell: true, timeout: 8000, windowsHide: true, maxBuffer: 1024 * 1024 });
     if (r.stdout?.length) process.stdout.write(r.stdout);
     process.exitCode = typeof r.status === 'number' ? r.status : 0;
