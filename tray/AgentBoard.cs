@@ -288,10 +288,16 @@ namespace AgentBoard
                     IntPtr h = p.MainWindowHandle;
                     if (h != IntPtr.Zero)
                     {
+                        // Really bring it up, as a click on its taskbar button would: restored (a maximised window
+                        // comes back maximised) and handed the foreground, which the board holds and may give away.
+                        // Restoring quietly without focus left a minimised Electron window (Orca) down.
+                        holdPid = pid;
+                        holdUntil = DateTime.Now.AddSeconds(3);   // its taking focus now is the jump, not a click elsewhere
                         bool wasMin = Native.IsIconic(h);
-                        if (wasMin) Native.ShowWindow(h, 4);   // SW_SHOWNOACTIVATE: restore without taking focus
-                        bool ok = Native.SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);   // HWND_TOP, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
-                        Program.Log("jump: raised " + p.ProcessName + (wasMin ? " (was minimised)" : "") + (ok ? "" : " - refused"));
+                        if (wasMin) Native.ShowWindow(h, 9);   // SW_RESTORE
+                        Native.ForceForeground(h);
+                        Program.Log("jump: brought up " + p.ProcessName + (wasMin ? " (was minimised)" : "")
+                            + (Native.IsIconic(h) ? " - still minimised" : "") + (Native.GetForegroundWindow() == h ? "" : " - not in front"));
                     }
                     else Program.Log("jump: " + p.ProcessName + " has no window to raise");
                 }
