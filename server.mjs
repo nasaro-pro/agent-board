@@ -16,7 +16,7 @@ import { log, pidAlive, HttpError } from './lib/util.mjs';
 import { getLive, refresh, snapshot, automationRequest, startLive } from './lib/live.mjs';
 import { observe, trayState, getPrefs, setPrefs } from './lib/events.mjs';
 import { showInOrca, sendToAgent, readAgent, startOrca } from './lib/orca.mjs';
-import { launchApp } from './lib/apps.mjs';
+import { launchApp, openInEditor } from './lib/apps.mjs';
 
 const VERSION = '1.0.0';
 const PUBLIC = path.join(ROOT, 'public');
@@ -52,17 +52,20 @@ if ([AB.W]::SetForegroundWindow($h)) { 'ok' } else { 'denied' }`;
   return new Promise((resolve) => execFile(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', script], { timeout: 15_000, windowsHide: true }, (_e, out) => resolve(/ok/.test(String(out)))));
 }
 
+/** The editor a session ran in (extension sessions remember theirs; older rows go by agent). */
+function editorOf(row) {
+  if (row.source !== 'editor') return null;
+  return row.editor || (row.agent === 'vscode-copilot' || /VS Code/.test(row.sourceLabel) ? 'vscode' : row.agent === 'cursor' ? 'cursor' : row.agent === 'antigravity' ? 'antigravity-ide' : row.agent === 'kiro' ? 'kiro' : null);
+}
+
 /** The app that hosts a session outside Orca. */
 function hostApp(row, apps) {
-  const find = (id) => apps.find((a) => a.id === id && a.focusPid);
   if (row.source === 'cli') return apps.find((a) => a.kind === 'cli' && a.agent === row.agent && a.focusPid);
   if (row.source === 'editor') {
-    if (row.editor) return find(row.editor);
-    if (/VS Code/.test(row.sourceLabel) || row.agent === 'vscode-copilot') return find('vscode');
-    if (row.agent === 'cursor') return find('cursor');
-    if (row.agent === 'antigravity') return find('antigravity-ide');
-    return apps.find((a) => a.kind === 'editor' && a.agent === row.agent && a.focusPid);
+    const id = editorOf(row);
+    return apps.find((a) => (id ? a.id === id : a.kind === 'editor' && a.agent === row.agent) && a.focusPid);
   }
+  const find = (id) => apps.find((a) => a.id === id && a.focusPid);
   if (row.source === 'app') {
     if (row.agent === 'claude-chat' || row.agent === 'claude') return find('claude-desktop');
     if (row.agent === 'chatgpt') return find('chatgpt');
@@ -82,8 +85,8 @@ async function reopen(row) {
       return { ...r, message: args.length ? `${row.label} 세션을 새 터미널 창에서 이어 열었어요` : r.message };
     }
     if (row.source === 'editor') {
-      const app = row.editor || (row.agent === 'vscode-copilot' || /VS Code/.test(row.sourceLabel) ? 'vscode' : row.agent === 'cursor' ? 'cursor' : row.agent === 'antigravity' ? 'antigravity-ide' : row.agent === 'kiro' ? 'kiro' : null);
-      if (app) return await launchApp(app, { cwd: row.cwd });
+      const app = editorOf(row);
+      if (app) return await openInEditor(app, { cwd: row.cwd, claudeSession: row.agent === 'claude' ? row.sessionId : null });
     }
     if (row.source === 'app') {
       const app = row.agent === 'claude-chat' || row.agent === 'claude' ? 'claude-desktop' : row.agent === 'chatgpt' || row.agent === 'codex' ? 'codex-app' : null;
@@ -100,18 +103,29 @@ async function focusRow({ pc, key, bring }) {
   const s = await snapshot();
   const row = s.agents.find((a) => a.key === key);
   if (!row) return { ok: false, message: '목록이 바뀌었어요. 새로 고친 뒤 다시 눌러 주세요' };
-  let r;
+  let r, how;
+  const editor = editorOf(row);
   if (row.orca) {
+    how = 'orca';
     if (!s.apps.some((a) => a.id === 'orca' && a.running)) await startOrca();
     r = { ...(await showInOrca(row.orca)), pid: s.apps.find((a) => a.id === 'orca' && a.running)?.focusPid || 0 };
   } else if (row.state === 'closed') {
+    how = 'reopen';
     r = await reopen(row);
+  } else if (editor && row.cwd) {
+    // an open editor session: the editor brings up the window with its folder and shows the conversation there
+    how = 'editor';
+    const app = hostApp(row, s.apps);
+    r = { ...(await reopen(row)), pid: row.hostPid || app?.focusPid || 0 };
   } else if (row.hostPid) {
+    how = 'window';
     r = { ok: true, message: `${row.sourceLabel || row.label} 창을 앞으로 가져왔어요`, pid: row.hostPid };
   } else {
     const app = hostApp(row, s.apps);
+    how = app?.focusPid ? 'app window' : 'reopen';
     r = app?.focusPid ? { ok: true, message: `${app.label} 창을 앞으로 가져왔어요`, pid: app.focusPid } : await reopen(row);
   }
+  log(`go ${row.state} ${row.source}/${row.agent}${editor ? ` in ${editor}` : ''}: ${how} -> ${r.ok ? 'ok' : 'failed'}${r.pid ? ` (window of pid ${r.pid})` : ''}${r.ok ? '' : `: ${r.message}`}`);
   if (bring && r.pid) await bringToFront(r.pid);
   return r;
 }

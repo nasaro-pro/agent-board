@@ -265,6 +265,9 @@ namespace AgentBoard
                     object hp;
                     holdPid = d.TryGetValue("pid", out hp) ? Convert.ToInt32(hp) : 0;
                     holdUntil = DateTime.Now.AddSeconds(8);   // a jump is starting: that app may take focus meanwhile
+                    // the app being opened may bring its window up (an editor showing a folder): Windows lets it
+                    // only when the foreground app, this board, allows it
+                    Native.AllowSetForegroundWindow(-1);
                 }
                 else if ("focus".Equals(type)) { object pid; RaiseBehind(d.TryGetValue("pid", out pid) ? Convert.ToInt32(pid) : 0); }
                 else if ("screen".Equals(type)) { object v; if (d.TryGetValue("value", out v)) SetScreenPref(Convert.ToInt32(v)); }
@@ -277,16 +280,24 @@ namespace AgentBoard
         /// clicking that window (or anywhere else) then closes the board as usual.
         void RaiseBehind(int pid)
         {
-            try
+            if (pid > 0)
             {
-                IntPtr h = pid > 0 ? Process.GetProcessById(pid).MainWindowHandle : IntPtr.Zero;
-                if (h != IntPtr.Zero)
+                try
                 {
-                    if (Native.IsIconic(h)) Native.ShowWindow(h, 4);   // SW_SHOWNOACTIVATE: restore without taking focus
-                    Native.SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);   // HWND_TOP, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+                    var p = Process.GetProcessById(pid);
+                    IntPtr h = p.MainWindowHandle;
+                    if (h != IntPtr.Zero)
+                    {
+                        bool wasMin = Native.IsIconic(h);
+                        if (wasMin) Native.ShowWindow(h, 4);   // SW_SHOWNOACTIVATE: restore without taking focus
+                        bool ok = Native.SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);   // HWND_TOP, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+                        Program.Log("jump: raised " + p.ProcessName + (wasMin ? " (was minimised)" : "") + (ok ? "" : " - refused"));
+                    }
+                    else Program.Log("jump: " + p.ProcessName + " has no window to raise");
                 }
+                catch (Exception ex) { Program.Log("jump: cannot raise: " + ex.Message); }
             }
-            catch { }
+            else Program.Log("jump: nothing to raise (an app is being opened, or the server could not go there)");
             if (Native.IsIconic(Handle)) { holdUntil = DateTime.MinValue; return; }
             PutOnTop();   // above the target, and focused again if the target took focus (Orca does when asked to show a pane)
             holdUntil = DateTime.Now.AddMilliseconds(1500);   // the target may still take focus a moment later

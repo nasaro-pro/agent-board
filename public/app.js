@@ -218,12 +218,12 @@ async function act(busyKey, fn) {
     render()
   }
 }
-/** Go to a session or an app: the server moves Orca or names the window; the taskbar app raises that
- *  window behind the pop-up, which stays open. "hold" names the app that may take focus meanwhile
- *  (Orca does when asked to show a pane): only that app's taking focus does not close the pop-up. */
+/** Go to a session or an app: the server moves Orca, names the window, or opens the app; the taskbar app
+ *  raises that window behind the pop-up, which stays open. "hold" starts the jump: it names the app that may
+ *  take focus meanwhile (Orca does when asked to show a pane), and lets an app being opened bring its window up. */
 const orcaPid = () => (state.data?.pcs || []).find((p) => p.local)?.apps.find((x) => x.id === 'orca')?.focusPid || 0
 async function go(kind, body, expectPid = 0) {
-  if (expectPid) tell({ type: 'hold', pid: expectPid })
+  tell({ type: 'hold', pid: expectPid })
   let r
   try {
     r = await api('POST', kind === 'app' ? '/api/focus-app' : '/api/focus', { ...body, bring: !host })
@@ -285,7 +285,7 @@ function agentRow(a) {
   const id = `${a.pc}|${a.key}`
   const open = state.open.has(id)
   const canGo = a.local && !a.auto
-  const goTitle = a.orca ? 'Orca에서 이 세션으로 이동' : a.state === 'closed' ? '원래 앱에서 다시 열기' : '원래 앱 창을 앞으로'
+  const goTitle = a.orca ? 'Orca에서 이 세션으로 이동' : a.source === 'editor' && a.agent === 'claude' ? '원래 앱에서 이 대화 열기' : a.state === 'closed' ? '원래 앱에서 다시 열기' : '원래 앱 창을 앞으로'
   const goNow = (e) => { e.stopPropagation(); act(`go:${id}`, () => go('row', { pc: a.pc, key: a.key }, a.orca ? orcaPid() : a.hostPid || 0)) }
   const row = el('div', {
     class: `row${open ? ' open' : ''}${a.state === 'closed' ? ' dim' : ''}`, tabindex: '0', role: 'button', 'aria-expanded': String(open),
