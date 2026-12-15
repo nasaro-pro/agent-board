@@ -606,12 +606,9 @@ function clarifySection(hub) {
   const busy = state.busy.has('set:rules.clarifyLevel')
   const levels = hub.levels || [1, 2, 3, 4, 5].map((level) => ({ level, name: `${level}단계`, desc: '' }))
   const pick = (n) => { if (n !== cur && !busy) void saveHub({ [s.key]: n }, 'set:rules.clarifyLevel') }
-  return setSec('의도 확인 단계 · 요청이 얼마나 확정돼야 AI가 실행하나',
+  return setSec('의도 확인 단계',
     el('div', { class: 'lv-bar', role: 'radiogroup', 'aria-label': '의도 확인 단계' },
-      ...levels.map((l) => el('button', { class: `lv${l.level === cur ? ' on' : ''}`, role: 'radio', 'aria-checked': String(l.level === cur), disabled: busy, title: l.name, onclick: () => pick(l.level) }, String(l.level)))),
-    el('div', { class: 'lv-list' }, ...levels.map((l) => el('button', { class: `lv-item${l.level === cur ? ' on' : ''}`, disabled: busy, onclick: () => pick(l.level) },
-      el('span', { class: 'lv-n' }, String(l.level)), el('span', {}, el('span', { class: 'name' }, l.name), l.desc ? el('span', { class: 'help' }, l.desc) : null)))),
-    el('div', { class: 'set-foot' }, '모든 AI(Claude Code·Codex·Gemini·Antigravity·OpenCode·Copilot·VS Code·Claude 앱)에 같은 단계가 들어가요. 매 메시지 훅은 다음 메시지부터, 지침 파일은 새 대화부터, Claude 앱은 앱을 다시 켠 뒤 적용돼요. ', sourceTag(hub.source[s.key])))
+      ...levels.map((l) => el('button', { class: `lv${l.level === cur ? ' on' : ''}`, role: 'radio', 'aria-checked': String(l.level === cur), 'aria-label': `${l.level}단계: ${l.name}`, disabled: busy, title: l.name, onclick: () => pick(l.level) }, String(l.level)))))
 }
 function renderSettings() {
   const out = []

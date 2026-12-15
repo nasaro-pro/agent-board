@@ -273,15 +273,4 @@ main[data-tab=settings] { --c: var(--c-settings); }
 .lv { height: 30px; border: 0; border-radius: 6px; background: transparent; color: var(--muted-fg); font-size: 13px; font-weight: 700; cursor: pointer; font-variant-numeric: tabular-nums; }
 .lv:hover { color: var(--fg); }
 .lv.on { background: var(--card); color: var(--c); box-shadow: 0 1px 2px rgba(0, 0, 0, .12), inset 0 -2px 0 var(--c); }
-.lv-list { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
-.lv-item { display: grid; grid-template-columns: 22px minmax(0, 1fr); column-gap: 8px; padding: 7px 10px 7px 13px; border: 0; border-top: 1px solid var(--line); background: transparent; text-align: left; cursor: pointer; }
-.lv-item:first-child { border-top: 0; }
-.lv-item:hover { background: var(--hover); }
-.lv-item .name { display: block; font-size: 12.5px; font-weight: 600; }
-.lv-n { width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; background: var(--hover); color: var(--muted-fg); font-size: 11.5px; font-weight: 700; }
-.lv-item.on { background: color-mix(in srgb, var(--c) 10%, transparent); }
-.lv-item.on .lv-n { background: var(--c); color: var(--card); }
-.lv-item.on .name { color: var(--c); }
 button:disabled { cursor: default; }
-.set-foot { padding: 8px 10px 9px 13px; border-top: 1px solid var(--line); color: var(--muted-fg); font-size: 11.5px; line-height: 1.45; }
-.set-foot .tag { margin: 0; }

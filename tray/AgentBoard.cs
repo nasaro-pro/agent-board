@@ -422,12 +422,37 @@ namespace AgentBoard
             var r = Placement(anchor, fromTray);
             if (Native.IsIconic(Handle))
             {
-                Native.SetNormalBounds(Handle, r);
+                RestoreTo(r);
                 Native.ShowWindow(Handle, 9);   // SW_RESTORE
+                KeepAt(r);
             }
             else Bounds = r;
             PutOnTop();
             if (webReady) { try { web.CoreWebView2.PostWebMessageAsString("shown"); } catch { } }
+        }
+
+        /// WinForms remembers where the form was when it was minimised (HideBoard sets WindowState) and moves it
+        /// back there right after Windows restores it. That took the board away from the button it was opened
+        /// from, to wherever it was first shown (the tray corner at start): it opened in place, then slid right.
+        /// So once restored, put it where it belongs.
+        /// Before a restore: make WinForms' remembered place the new one, so it does not pass through the old
+        /// place on the way (its private field in .NET Framework; KeepAt below still corrects it if this fails).
+        void RestoreTo(Rectangle r)
+        {
+            Native.SetNormalBounds(Handle, r);
+            try
+            {
+                var f = typeof(Form).GetField("restoredWindowBounds", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                if (f != null && f.FieldType == typeof(Rectangle) && ((Rectangle)f.GetValue(this)).Width > 0) f.SetValue(this, r);
+            }
+            catch { }
+        }
+
+        void KeepAt(Rectangle r)
+        {
+            if (Native.IsIconic(Handle) || Bounds == r) return;
+            Program.Log("restore: moved from " + Bounds + " back to " + r);
+            Bounds = r;
         }
 
         /// Focus taken without the person's input: take it back, but not in a tug of war with an app that keeps
@@ -526,8 +551,10 @@ namespace AgentBoard
                     var anchor = Cursor.Position;
                     lastAnchor = anchor;
                     lastFromTray = false;
-                    Native.SetNormalBounds(Handle, Placement(anchor, false));
+                    var r = Placement(anchor, false);
+                    RestoreTo(r);
                     base.WndProc(ref m);
+                    KeepAt(r);
                     PutOnTop();
                     if (webReady) { try { web.CoreWebView2.PostWebMessageAsString("shown"); } catch { } }
                     return;
