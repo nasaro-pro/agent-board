@@ -8,9 +8,9 @@
 
 Windows 작업 표시줄에서 **지금 어떤 AI 에이전트가 무엇을 하고 있는지** 한눈에 보는 프로그램입니다. Claude Code, Codex, Copilot CLI, Gemini CLI, OpenCode, Orca, VS Code·Cursor·Antigravity 같은 에디터, Claude 앱 같은 채팅 앱까지 한곳에 모읍니다.
 
-- **작업 표시줄 버튼과 트레이 아이콘**: 누르면 바로 위로 현황판이 열리고, 바깥을 누르거나 Esc를 누르면 닫힙니다. 가장자리를 끌어 크기를 바꾸면 다음에도 그 크기로 열립니다. 모니터가 여럿이면 띄울 화면을 고를 수 있습니다(현황판 ⋯ 메뉴나 트레이 아이콘 오른쪽 클릭 → '현황판 띄울 화면': 누른 버튼이 있는 화면 / 화면 1 / 화면 2 …). 다른 화면을 고르면 그 화면의 오른쪽 아래에 열립니다.
+- **작업 표시줄 버튼과 트레이 아이콘**: 누르면 바로 위로 현황판이 열리고, 바깥을 누르거나 Esc를 누르면 닫힙니다. 가장자리를 끌어 크기를 바꾸면 다음에도 그 크기로 열립니다. 모니터가 여럿이면 띄울 화면을 고를 수 있습니다(현황판 설정 탭이나 트레이 아이콘 오른쪽 클릭 → '현황판 띄울 화면': 누른 버튼이 있는 화면 / 화면 1 / 화면 2 …). 다른 화면을 고르면 그 화면의 오른쪽 아래에 열립니다.
 - **색과 숫자 배지**: 주황이면 내 차례(승인이나 답을 기다림)가 그 개수만큼 있다는 뜻이고, 파랑이면 작업 중인 에이전트 수입니다. 모두 쉬면 회색, 로컬 서버가 응답하지 않으면 빨간 `!`입니다.
-- **알림**: 에이전트가 내 답을 기다리거나 작업을 끝내면 Windows 알림으로 알려 줍니다(설정 ⋯에서 끌 수 있음).
+- **알림**: 에이전트가 내 답을 기다리거나 작업을 끝내면 Windows 알림으로 알려 줍니다(설정 탭에서 끌 수 있음).
 
 ### 현황판
 
@@ -20,6 +20,7 @@ Windows 작업 표시줄에서 **지금 어떤 AI 에이전트가 무엇을 하�
 | **앱** (보라) | 이 PC에 설치된 AI 앱과 에이전트 CLI를 찾아 켜짐·꺼짐으로 나눕니다(Antigravity는 Claude Code를 쓰는 Antigravity IDE). VS Code 계열 에디터의 Claude Code·Codex 확장 세션은 실제로 돈 에디터(VS Code, Antigravity IDE, Cursor…)로 표시하고 그 에디터로 다시 엽니다. 켜진 앱은 창 수와 열린 세션 수, `앞으로` 버튼을, 꺼진 앱은 `열기` 버튼을 보여 줍니다(앱은 시작 메뉴로, CLI는 자기 터미널 창으로 켭니다). |
 | **자동화** (초록) | Orca 자동화·봇, 작업 스케줄러 작업, (허브가 있으면) 위키 정리입니다. 상태, 일정, 다음·마지막 실행을 보여 주고 `켜기` · `끄기` · `지금 실행`을 할 수 있습니다(끄기와 실행은 한 번 더 눌러 확인). |
 | **사용량** (청록) | 설치된 AI마다, 계정마다 구독 한도 사용률을 막대로 보여 줍니다(5시간·주간·월간 등, 초기화 시각 포함). 값이 없으면 이유를 적습니다. 맨 아래 띠에는 AI마다 지금 쓰는 계정의 값이 늘 보입니다. Orca가 켜져 있으면 Orca가 읽은 값(`orca account list`)을 쓰고, 꺼져 있으면 세션 파일에 남은 값만 씁니다. |
+| **설정** (회색) | 알림(내 차례·작업 끝·다른 PC), 자동 실행 보이기, 띄울 화면. 허브가 있으면 그 PC에만 적용되는 허브 설정도 나옵니다: 모든 AI에 넣는 **의도 확인 단계 1~5**(1 = AI 원래대로, 2 = 큰 갈림길만 묻기, 3 = 확정 안 된 것은 묻기, 4 = 세부까지 묻고 요약 확인, 5 = 모든 것이 정해져야 실행), 한국어 답변 규칙과 답변 형식 규칙 켜기·끄기, 위키 정리·검색 주입 설정. 규칙을 바꾸면 허브의 `install-rag-hooks.mjs --rules`가 각 AI의 지침 파일을 바로 고치고, 매 메시지 훅은 다음 메시지부터 새 값을 씁니다. 값은 `<허브>/config/pc/<PC>.json`에 저장됩니다. |
 
 #### 상태와 한도를 아는 방법
 
@@ -112,9 +113,9 @@ powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\agent-board\uninstall
 
 See **what every AI agent is doing right now** from the Windows taskbar: Claude Code, Codex, Copilot CLI, Gemini CLI, OpenCode, Orca, editors (VS Code, Cursor, Antigravity) and chat apps (the Claude app and others), in one place.
 
-- **A taskbar button and a tray icon.** Click either and the board opens right above it. Click anywhere else or press Esc to close it. Resize it by its edges, and it keeps that size. With several monitors, pick where it opens (the board's ⋯ menu, or right-click the tray icon → the screen of the button pressed / screen 1 / screen 2 …); another screen gets it in its bottom-right corner.
+- **A taskbar button and a tray icon.** Click either and the board opens right above it. Click anywhere else or press Esc to close it. Resize it by its edges, and it keeps that size. With several monitors, pick where it opens (the board's Settings tab, or right-click the tray icon → the screen of the button pressed / screen 1 / screen 2 …); another screen gets it in its bottom-right corner.
 - **Colour and count badge.** Amber with a number means that many agents wait for you (approval or an answer). Blue with a number counts the agents working. Grey means all rest, and a red `!` means the local server does not answer.
-- **Notifications** when an agent waits for you or finishes (turn them off in ⋯).
+- **Notifications** when an agent waits for you or finishes (turn them off in the Settings tab).
 
 ### The board
 
@@ -124,6 +125,7 @@ See **what every AI agent is doing right now** from the Windows taskbar: Claude 
 | **Apps** (violet) | AI apps and agent CLIs installed on the PC, split into running and off. Running ones show windows and open sessions with a button to bring them forward; off ones get an Open button (apps through the Start menu, CLIs in their own terminal window). |
 | **Automations** (green) | Orca automations and bots, scheduled tasks, and (with a hub) the wiki ingest. Each shows its state, schedule, and next and last run, with on / off / run now (off and run ask for a second click). |
 | **Usage** (cyan) | Subscription limit bars for every installed AI and every account (5-hour, weekly, monthly…) with reset times, or why there is no number. The strip at the bottom always shows the account in use for each AI. With Orca running it uses what Orca reads (`orca account list`); without it, what session files hold. |
+| **Settings** (grey) | Notifications (your turn, finished, other PCs), showing automated runs, the screen to open on. With a hub, also the hub's settings for this PC only: the **intent-check level 1–5** every AI gets (1 = the AI's own behaviour, 2 = ask only at big forks, 3 = ask about anything not settled, 4 = also ask about details and confirm a summary, 5 = nothing runs until everything is decided), the Korean-reply and answer-format rules on or off, and the wiki ingest and retrieval settings. A rule change runs the hub's `install-rag-hooks.mjs --rules`, which rewrites each AI's instruction file at once; the per-message hooks use the new value from the next message. Values are saved in `<hub>/config/pc/<PC>.json`. |
 
 Where it reads things from: Orca's CLI and its session database (read-only); Claude Code's transcripts and `sessions/<pid>.json`; the session files of Codex, Copilot CLI and Gemini CLI; OpenCode's database (read-only); the process list. Claude's limits come from the `rate_limits` Claude Code passes to its status line. The server wraps the status line command of each Claude config that has one with `claude-statusline.mjs`, which records them and still runs the original command. Configs without a status line are left alone, and Claude then shows `--`. Status lines exist only in terminals, so use Claude Code in a terminal once for values to appear. Codex and Copilot limits come from their session files. With Orca running, every AI's limits for every account come from what Orca already reads for its own status bar (`orca account list`). agent-board never reads sign-in tokens or asks providers itself; without Orca, other limits show `--`.
 

@@ -1,5 +1,5 @@
 /* agent-board pop-up. Light and dark follow Windows. Each tab has its own colour and icon so
-   작업 (agents), 앱 (apps), 자동화 (automations) and 사용량 (usage) never look alike. */
+   작업 (agents), 앱 (apps), 자동화 (automations), 사용량 (usage) and 설정 (settings) never look alike. */
 :root {
   color-scheme: light dark;
   --bg: #f3f3f3;
@@ -17,6 +17,7 @@
   --c-apps: #7c3aed;
   --c-auto: #059669;
   --c-usage: #0891b2;
+  --c-settings: #64748b;
   /* agent states */
   --working: #2563eb;
   --attention: #d97706;
@@ -39,6 +40,7 @@
     --c-apps: #a78bfa;
     --c-auto: #34d399;
     --c-usage: #22d3ee;
+    --c-settings: #a3b1c6;
     --working: #60a5fa;
     --attention: #fbbf24;
     --idle: rgba(255, 255, 255, .4);
@@ -80,7 +82,7 @@ button:focus-visible, select:focus-visible, .row:focus-visible { outline: 2px so
 .chip .warn { color: var(--attention); }
 
 /* tabs: a segmented control, each segment in its own colour */
-.tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin-top: 10px; padding: 3px; border-radius: 10px; background: var(--hover); }
+.tabs { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; margin-top: 10px; padding: 3px; border-radius: 10px; background: var(--hover); }
 .tab { --c: var(--fg); height: 34px; border: 0; border-radius: 7px; background: transparent; color: var(--muted-fg); cursor: pointer; font-size: 12.5px; font-weight: 600;
   display: inline-flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap; min-width: 0; padding: 0 4px; }
 .tab svg { width: 15px; height: 15px; flex: none; color: var(--c); opacity: .8; }
@@ -93,12 +95,15 @@ button:focus-visible, select:focus-visible, .row:focus-visible { outline: 2px so
 .tab[data-tab=apps] { --c: var(--c-apps); }
 .tab[data-tab=auto] { --c: var(--c-auto); }
 .tab[data-tab=usage] { --c: var(--c-usage); }
+.tab[data-tab=settings] { --c: var(--c-settings); }
+@media (max-width: 400px) { .tab svg { display: none; } }
 
 /* ---------- body ---------- */
 main { --c: var(--c-work); flex: 1; min-height: 0; overflow-y: auto; padding: 8px 8px 16px; scrollbar-width: thin; }
 main[data-tab=apps] { --c: var(--c-apps); }
 main[data-tab=auto] { --c: var(--c-auto); }
 main[data-tab=usage] { --c: var(--c-usage); }
+main[data-tab=settings] { --c: var(--c-settings); }
 .note { margin: 6px 2px; padding: 8px 10px; border-radius: 8px; background: var(--hover); color: var(--muted-fg); font-size: 12px; }
 .note.err { background: color-mix(in srgb, var(--danger) 13%, transparent); color: var(--fg); }
 .empty { padding: 6px 10px 10px 32px; color: var(--faint); font-size: 12px; }
@@ -213,12 +218,7 @@ main[data-tab=usage] { --c: var(--c-usage); }
 .strip .it.old .mini > span { opacity: .35; }
 .strip:hover { background: var(--hover); }
 
-/* ---------- menu, toast ---------- */
-.menu { position: fixed; z-index: 10; min-width: 230px; max-width: calc(100vw - 16px); padding: 4px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 28px rgba(0, 0, 0, .22); }
-.menu label { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 5px; cursor: pointer; font-size: 12.5px; }
-.menu label:hover { background: var(--hover); }
-.menu .sep { height: 1px; margin: 4px 2px; background: var(--line); }
-.menu .hint { padding: 4px 8px 4px; color: var(--muted-fg); font-size: 11px; }
+/* ---------- toast ---------- */
 .toast { position: fixed; left: 10px; right: 10px; bottom: 44px; z-index: 20; padding: 9px 11px; border-radius: 8px; background: var(--fg); color: var(--bg); font-size: 12px; box-shadow: 0 6px 20px rgba(0, 0, 0, .25); }
 .toast.err { background: var(--danger); color: #fff; }
 
@@ -249,3 +249,39 @@ main[data-tab=usage] { --c: var(--c-usage); }
 .u-row .name .tag { margin: 0; }
 .u-row .reason { margin-top: 3px; color: var(--faint); font-size: 12px; }
 .strip .lbl, .strip .it { flex: none; white-space: nowrap; }
+
+/* ---------- 설정 ---------- */
+.set .sec-h { height: auto; min-height: 34px; padding-top: 7px; padding-bottom: 7px; }
+.set-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: center; padding: 8px 10px 8px 13px; border-top: 1px solid var(--line); }
+.set-row .name { font-size: 12.5px; font-weight: 550; }
+.set-row .name .tag { margin: 0 0 0 6px; vertical-align: 1px; }
+.set .help { display: block; margin-top: 2px; color: var(--muted-fg); font-size: 11.5px; line-height: 1.4; }
+.set select { height: 26px; max-width: 170px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); padding: 0 4px; font-size: 12px; cursor: pointer; }
+.set .num { display: inline-flex; align-items: center; gap: 4px; }
+.set .num input { width: 76px; height: 26px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--fg); padding: 0 6px; font: inherit; font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
+.set .num input:focus-visible, .set select:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.set .unit { color: var(--muted-fg); font-size: 11.5px; }
+.switch { position: relative; display: inline-block; width: 34px; height: 20px; flex: none; cursor: pointer; }
+.switch input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.switch .knob { position: absolute; inset: 0; border-radius: 999px; background: var(--press); transition: background .15s; }
+.switch .knob::after { content: ''; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--card); box-shadow: 0 1px 2px rgba(0, 0, 0, .3); transition: transform .15s; }
+.switch input:checked + .knob { background: var(--c); }
+.switch input:checked + .knob::after { transform: translateX(14px); }
+.switch input:focus-visible + .knob { outline: 2px solid var(--ring); outline-offset: 1px; }
+.switch input:disabled + .knob { opacity: .5; }
+.lv-bar { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; margin: 0 10px 8px 13px; padding: 3px; border-radius: 9px; background: var(--hover); }
+.lv { height: 30px; border: 0; border-radius: 6px; background: transparent; color: var(--muted-fg); font-size: 13px; font-weight: 700; cursor: pointer; font-variant-numeric: tabular-nums; }
+.lv:hover { color: var(--fg); }
+.lv.on { background: var(--card); color: var(--c); box-shadow: 0 1px 2px rgba(0, 0, 0, .12), inset 0 -2px 0 var(--c); }
+.lv-list { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.lv-item { display: grid; grid-template-columns: 22px minmax(0, 1fr); column-gap: 8px; padding: 7px 10px 7px 13px; border: 0; border-top: 1px solid var(--line); background: transparent; text-align: left; cursor: pointer; }
+.lv-item:first-child { border-top: 0; }
+.lv-item:hover { background: var(--hover); }
+.lv-item .name { display: block; font-size: 12.5px; font-weight: 600; }
+.lv-n { width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; background: var(--hover); color: var(--muted-fg); font-size: 11.5px; font-weight: 700; }
+.lv-item.on { background: color-mix(in srgb, var(--c) 10%, transparent); }
+.lv-item.on .lv-n { background: var(--c); color: var(--card); }
+.lv-item.on .name { color: var(--c); }
+button:disabled { cursor: default; }
+.set-foot { padding: 8px 10px 9px 13px; border-top: 1px solid var(--line); color: var(--muted-fg); font-size: 11.5px; line-height: 1.45; }
+.set-foot .tag { margin: 0; }

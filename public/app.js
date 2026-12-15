@@ -2,7 +2,8 @@
 // host (window.chrome.webview): "shown" when the pop-up opens, and it asks the host to bring a window
 // forward or to hide the pop-up. Text from sessions is only ever inserted as text, never as HTML.
 //
-// Tabs: 작업 (agents by state), 앱 (AI apps running), 자동화 (on / off / run now), 사용량 (limit bars).
+// Tabs: 작업 (agents by state), 앱 (AI apps running), 자동화 (on / off / run now), 사용량 (limit bars),
+// 설정 (the board's notifications and view; with a hub also the rules every AI gets and the wiki settings).
 // The strip at the bottom shows each AI's limit use, like Orca's status bar.
 
 const BRAND = {
@@ -42,7 +43,7 @@ const STATES = [
 const RANGES = [['today', '오늘'], ['1', '1시간'], ['3', '3시간'], ['6', '6시간'], ['12', '12시간'], ['24', '24시간']]
 const KINDS = { orca: 'Orca', editor: '에디터', chat: '채팅 앱', cli: '에이전트 CLI' }
 const AUTO_KINDS = { orca: ['Orca 자동화 · 봇', 'bot'], task: ['작업 스케줄러', 'clock'], ingest: ['위키 정리', 'book'] }
-const TABS = [['work', '작업', 'pulse'], ['apps', '앱', 'apps'], ['auto', '자동화', 'zap'], ['usage', '사용량', 'gauge']]
+const TABS = [['work', '작업', 'pulse'], ['apps', '앱', 'apps'], ['auto', '자동화', 'zap'], ['usage', '사용량', 'gauge'], ['settings', '설정', 'gear']]
 
 const host = window.chrome?.webview || null
 const tell = (msg) => { try { host?.postMessage(msg) } catch { /* not in the taskbar app */ } }
@@ -54,7 +55,8 @@ const state = {
   prefs: { notifyAttention: true, notifyDone: true, notifyOtherPcs: true, closedRange: '24', showAuto: true, tab: 'work' },
   tabLoaded: false, open: new Set(), more: {}, busy: new Set(), confirm: '', loading: false,
   convo: new Map(), drafts: {},
-  screens: null   // from the taskbar app: { current, options: [{ value, label }] }
+  screens: null,   // from the taskbar app: { current, options: [{ value, label }] }
+  settings: null, settingsAt: 0, settingsError: ''   // GET /api/settings, loaded when the 설정 tab opens
 }
 
 // ---------- DOM helpers ----------
@@ -72,7 +74,7 @@ function el(tag, props = {}, ...children) {
 }
 const ICONS = {
   refresh: ['M21 12a9 9 0 1 1-2.6-6.4', 'M21 3v6h-6'],
-  more: ['M5 12h.01', 'M12 12h.01', 'M19 12h.01'],
+  gear: ['M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', 'M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z'],
   close: ['M18 6L6 18', 'M6 6l12 12'],
   go: ['M5 12h14', 'M13 6l6 6-6 6'],
   pulse: ['M3 12h4l3-8 4 16 3-8h4'],
@@ -183,6 +185,7 @@ async function sync(fresh = false) {
       state.prefs = { ...state.prefs, ...(await api('GET', '/api/prefs')) }
       state.tabLoaded = true
       if (TABS.some(([id]) => id === state.prefs.tab)) state.tab = state.prefs.tab
+      if (state.tab === 'settings') void loadSettings()
     }
     if (state.pc !== 'all' && !state.data.pcs.some((p) => p.pc === state.pc)) state.pc = 'all'
   } catch (err) {
@@ -273,7 +276,7 @@ function renderHeader() {
     const n = id === 'work' ? (counts.att || counts.work) : id === 'apps' ? counts.apps : id === 'auto' ? counts.auto : undefined
     return el('button', {
       class: `tab${state.tab === id ? ' on' : ''}`, 'data-tab': id, role: 'tab', 'aria-selected': String(state.tab === id),
-      onclick: () => { state.tab = id; main.scrollTop = 0; void savePrefs({ tab: id }) }
+      onclick: () => { state.tab = id; main.scrollTop = 0; if (id === 'settings') void loadSettings(); void savePrefs({ tab: id }) }
     }, svg(icon), label, n !== undefined && state.data ? el('span', { class: `n${id === 'work' && counts.att ? ' att' : ''}` }, String(n)) : null)
   }))
 }
@@ -538,47 +541,121 @@ function renderUsage() {
   return out
 }
 
-// ---------- settings menu ----------
-let menu = null
-let menuAway = null
-function closeMenu() { menu?.remove(); menu = null; if (menuAway) { document.removeEventListener('click', menuAway); menuAway = null } }
-function openMenu(anchor) {
-  if (menu) return closeMenu()
-  const box = (key, text) => el('label', {}, el('input', { type: 'checkbox', checked: !!state.prefs[key], onchange: (e) => savePrefs({ [key]: e.target.checked }) }), text)
-  menu = el('div', { class: 'menu', role: 'menu' },
-    el('div', { class: 'hint' }, '알림'),
-    box('notifyAttention', '승인·답을 기다릴 때'),
-    box('notifyDone', '작업을 끝냈을 때'),
-    box('notifyOtherPcs', '다른 PC 것도 (몇 분 늦게)'),
-    el('div', { class: 'sep' }),
-    el('div', { class: 'hint' }, '보기'),
-    box('showAuto', '자동 실행(봇·위키 정리 등) 보이기'),
-    ...(state.screens ? [
-      el('div', { class: 'sep' }),
-      el('div', { class: 'hint' }, '현황판 띄울 화면'),
-      ...state.screens.options.map((o) => el('label', {}, el('input', { type: 'radio', name: 'screen', checked: o.value === state.screens.current, onchange: () => { state.screens.current = o.value; tell({ type: 'screen', value: o.value }) } }), o.label))
-    ] : []))
-  document.body.append(menu)
-  const r = anchor.getBoundingClientRect()
-  menu.style.top = `${r.bottom + 4}px`
-  menu.style.right = `${Math.max(8, window.innerWidth - r.right)}px`
-  menuAway = (e) => { if (menu && !menu.contains(e.target)) closeMenu() }
-  const away = menuAway
-  setTimeout(() => { if (menuAway === away) document.addEventListener('click', away) }, 0)
+// ---------- 설정 ----------
+const RULE_KEYS = ['rules.clarifyLevel', 'rules.korean', 'rules.format']
+async function loadSettings() {
+  try {
+    state.settings = await api('GET', '/api/settings')
+    state.settingsError = ''
+  } catch (err) {
+    state.settingsError = err?.message || String(err)
+  }
+  state.settingsAt = Date.now()
+  render()
+}
+/** Saves hub settings for this PC; a rule change also rewrites the AIs' instruction files right away. */
+async function saveHub(values, busyKey) {
+  const r = await act(busyKey, async () => {
+    const next = await api('POST', '/api/settings', { values })
+    state.settings = next
+    const rules = Object.keys(values).some((k) => RULE_KEYS.includes(k))
+    if (!rules) return { message: '이 PC에 저장했어요' }
+    if (next.applied && !next.applied.ok) return { ok: false, message: `저장은 했지만 지침 파일에 바로 넣지 못했어요 (10분 안에 자동으로 다시 시도): ${next.applied.error}` }
+    return { message: '이 PC에 저장했어요 · 다음 메시지부터 적용 (지침 파일은 새 대화부터)' }
+  })
+  if (!r) await loadSettings()   // failed: show what is really saved
+}
+function setSec(title, ...rows) {
+  return el('section', { class: 'sec set' }, el('div', { class: 'sec-h' }, title), ...rows.flat().filter(Boolean))
+}
+function setRow(label, control, help, extra) {
+  return el('div', { class: 'set-row' }, el('div', { class: 'set-l' }, el('div', { class: 'name' }, label, extra || null), help ? el('div', { class: 'help' }, help) : null), control)
+}
+function toggle(checked, onchange, disabled) {
+  return el('label', { class: 'switch' }, el('input', { type: 'checkbox', checked: !!checked, disabled: !!disabled, onchange: (e) => onchange(e.target.checked) }), el('span', { class: 'knob', 'aria-hidden': 'true' }))
+}
+function sourceTag(src) {
+  return src === 'common' ? el('span', { class: 'tag' }, '모든 PC 공통값') : src === 'env' ? el('span', { class: 'tag' }, '환경 변수로 고정') : src === 'pc' ? el('span', { class: 'tag ok' }, '이 PC') : null
+}
+/** One hub setting from <hub>/lib/config.mjs SETTINGS. */
+function hubControl(s, hub) {
+  const v = hub.values[s.key]
+  const busy = state.busy.has(`set:${s.key}`)
+  const fixed = hub.source[s.key] === 'env' || busy
+  if (s.type === 'boolean') return toggle(v, (on) => saveHub({ [s.key]: on }, `set:${s.key}`), fixed)
+  if (s.type === 'enum') return el('select', { disabled: fixed, onchange: (e) => saveHub({ [s.key]: e.target.value }, `set:${s.key}`) }, ...s.options.map((o) => el('option', { value: o, selected: o === v }, o)))
+  const input = el('input', {
+    type: 'number', value: String(v), min: String(s.min), max: String(s.max), step: String(s.step || 1), disabled: fixed, 'data-setting': s.key,
+    onkeydown: (e) => { if (e.key === 'Enter') e.target.blur() },
+    onchange: (e) => {
+      const n = Number(e.target.value)
+      if (String(e.target.value).trim() === '' || !Number.isFinite(n) || n < s.min || n > s.max || (!s.step && !Number.isInteger(n))) {
+        toast(`${s.label}: ${s.min}~${s.max} 사이${s.step ? '' : '의 정수'}로 넣어 주세요`, false)
+        e.target.value = String(v)
+        return
+      }
+      if (n !== v) void saveHub({ [s.key]: n }, `set:${s.key}`)
+    }
+  })
+  return el('span', { class: 'num' }, input, s.unit ? el('span', { class: 'unit' }, s.unit) : null)
+}
+function clarifySection(hub) {
+  const s = hub.settings.find((x) => x.key === 'rules.clarifyLevel')
+  if (!s) return null
+  const cur = hub.values[s.key]
+  const busy = state.busy.has('set:rules.clarifyLevel')
+  const levels = hub.levels || [1, 2, 3, 4, 5].map((level) => ({ level, name: `${level}단계`, desc: '' }))
+  const pick = (n) => { if (n !== cur && !busy) void saveHub({ [s.key]: n }, 'set:rules.clarifyLevel') }
+  return setSec('의도 확인 단계 · 요청이 얼마나 확정돼야 AI가 실행하나',
+    el('div', { class: 'lv-bar', role: 'radiogroup', 'aria-label': '의도 확인 단계' },
+      ...levels.map((l) => el('button', { class: `lv${l.level === cur ? ' on' : ''}`, role: 'radio', 'aria-checked': String(l.level === cur), disabled: busy, title: l.name, onclick: () => pick(l.level) }, String(l.level)))),
+    el('div', { class: 'lv-list' }, ...levels.map((l) => el('button', { class: `lv-item${l.level === cur ? ' on' : ''}`, disabled: busy, onclick: () => pick(l.level) },
+      el('span', { class: 'lv-n' }, String(l.level)), el('span', {}, el('span', { class: 'name' }, l.name), l.desc ? el('span', { class: 'help' }, l.desc) : null)))),
+    el('div', { class: 'set-foot' }, '모든 AI(Claude Code·Codex·Gemini·Antigravity·OpenCode·Copilot·VS Code·Claude 앱)에 같은 단계가 들어가요. 매 메시지 훅은 다음 메시지부터, 지침 파일은 새 대화부터, Claude 앱은 앱을 다시 켠 뒤 적용돼요. ', sourceTag(hub.source[s.key])))
+}
+function renderSettings() {
+  const out = []
+  const st = state.settings
+  const hub = st?.hub
+  if (state.settingsError) out.push(el('div', { class: 'note err' }, `설정을 불러오지 못했어요: ${state.settingsError}`))
+  if (!st && !state.settingsError) out.push(el('div', { class: 'note' }, '불러오는 중…'))
+  if (hub?.error) out.push(el('div', { class: 'note err' }, hub.error))
+  const ok = hub && !hub.error
+  if (ok) {
+    out.push(el('div', { class: 'note' }, `AI 규칙과 위키 설정은 이 PC(${hub.host})에만 적용돼요.`))
+    out.push(clarifySection(hub))
+    const rules = hub.settings.filter((x) => x.group === '규칙' && x.key !== 'rules.clarifyLevel')
+    if (rules.length) out.push(setSec('AI 규칙', ...rules.map((s) => setRow(s.label, hubControl(s, hub), s.help, sourceTag(hub.source[s.key])))))
+  }
+  const box = (key, text) => setRow(text, toggle(state.prefs[key], (on) => savePrefs({ [key]: on })))
+  out.push(setSec('알림', box('notifyAttention', '승인·답을 기다릴 때'), box('notifyDone', '작업을 끝냈을 때'), box('notifyOtherPcs', '다른 PC 것도 (몇 분 늦게)')))
+  out.push(setSec('보기', box('showAuto', '자동 실행(봇·위키 정리 등) 보이기'),
+    state.screens ? setRow('현황판 띄울 화면', el('select', { onchange: (e) => { state.screens.current = e.target.value; tell({ type: 'screen', value: e.target.value }); render() } },
+      ...state.screens.options.map((o) => el('option', { value: o.value, selected: o.value === state.screens.current }, o.label)))) : null))
+  if (ok) {
+    const groups = [...new Set(hub.settings.map((s) => s.group))].filter((g) => g !== '규칙')
+    for (const g of groups) out.push(setSec(g, ...hub.settings.filter((s) => s.group === g).map((s) => setRow(s.label, hubControl(s, hub), s.help, sourceTag(hub.source[s.key])))))
+  }
+  if (st && !hub) out.push(el('div', { class: 'note' }, '이 PC에는 AI 허브가 없어 현황판 설정만 있어요.'))
+  return out
 }
 
 // ---------- render ----------
 function render() {
-  if (state.composing || document.activeElement?.tagName === 'SELECT') { state.renderLater = true; return }
+  const fa = document.activeElement
+  if (state.composing || fa?.tagName === 'SELECT' || (fa?.tagName === 'INPUT' && fa.dataset.setting)) { state.renderLater = true; return }
   state.renderLater = false
   renderHeader()
   paintRefresh()
   renderStrip()
   main.dataset.tab = state.tab
   const parts = []
-  if (state.error) parts.push(el('div', { class: 'note err' }, state.data ? `최근 갱신에 실패했어요 (이전 값을 보여 줘요): ${state.error}` : `불러오지 못했어요: ${state.error}`))
-  if (!state.data) { if (!state.error) parts.push(el('div', { class: 'note' }, '불러오는 중…')) }
-  else parts.push(...(state.tab === 'work' ? renderWork() : state.tab === 'apps' ? renderApps() : state.tab === 'auto' ? renderAuto() : renderUsage()))
+  if (state.tab === 'settings') parts.push(...renderSettings())   // does not need the board's data
+  else {
+    if (state.error) parts.push(el('div', { class: 'note err' }, state.data ? `최근 갱신에 실패했어요 (이전 값을 보여 줘요): ${state.error}` : `불러오지 못했어요: ${state.error}`))
+    if (!state.data) { if (!state.error) parts.push(el('div', { class: 'note' }, '불러오는 중…')) }
+    else parts.push(...(state.tab === 'work' ? renderWork() : state.tab === 'apps' ? renderApps() : state.tab === 'auto' ? renderAuto() : renderUsage()))
+  }
   const y = main.scrollTop
   const act = document.activeElement
   const focusKey = act?.dataset?.input, sel = focusKey ? [act.selectionStart, act.selectionEnd] : null
@@ -591,16 +668,14 @@ function render() {
 }
 
 $('refresh').addEventListener('click', () => sync(true))
-$('more').replaceChildren(svg('more'))
-$('more').addEventListener('click', (e) => { e.stopPropagation(); openMenu(e.currentTarget) })
 $('close').replaceChildren(svg('close'))
 $('close').hidden = !host
 $('close').addEventListener('click', () => tell({ type: 'hide' }))
 $('strip').addEventListener('click', () => { state.tab = 'usage'; void savePrefs({ tab: 'usage' }) })
 document.addEventListener('compositionstart', () => { state.composing = true })
 document.addEventListener('compositionend', () => { state.composing = false; if (state.renderLater) setTimeout(render, 0) })
-document.addEventListener('focusout', (e) => { if (e.target?.tagName === 'SELECT' && state.renderLater) setTimeout(render, 0) })
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (menu) closeMenu(); else tell({ type: 'hide' }) } })
+document.addEventListener('focusout', (e) => { if ((e.target?.tagName === 'SELECT' || e.target?.dataset?.setting) && state.renderLater) setTimeout(render, 0) })
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') tell({ type: 'hide' }) })
 host?.addEventListener('message', (e) => {
   if (e.data === 'shown') {
     state.hidden = false
@@ -608,6 +683,7 @@ host?.addEventListener('message', (e) => {
     const f = document.activeElement
     if (f && f.tagName === 'BUTTON') f.blur()
     void sync(true)
+    if (state.tab === 'settings') void loadSettings()
   }
   else if (e.data === 'hidden') state.hidden = true
   else if (e.data && e.data.type === 'screens') state.screens = { current: e.data.current, options: e.data.options || [] }

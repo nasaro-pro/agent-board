@@ -17,6 +17,7 @@ import { getLive, refresh, snapshot, automationRequest, startLive } from './lib/
 import { observe, trayState, getPrefs, setPrefs } from './lib/events.mjs';
 import { showInOrca, reopenInOrca, sendToAgent, readAgent, startOrca } from './lib/orca.mjs';
 import { launchApp, openInEditor } from './lib/apps.mjs';
+import { getSettings, setHubSettings } from './lib/settings.mjs';
 
 const VERSION = '1.0.0';
 const PUBLIC = path.join(ROOT, 'public');
@@ -200,7 +201,9 @@ const routes = {
     return r;
   },
   'GET /api/prefs': () => getPrefs(),
-  'POST /api/prefs': (b) => setPrefs(b.prefs)
+  'POST /api/prefs': (b) => setPrefs(b.prefs),
+  'GET /api/settings': () => getSettings(),
+  'POST /api/settings': (b) => setHubSettings(b.values)
 };
 
 async function handle(req, res) {
