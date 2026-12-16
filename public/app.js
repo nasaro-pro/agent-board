@@ -42,7 +42,7 @@ const STATES = [
 ]
 const RANGES = [['today', '오늘'], ['1', '1시간'], ['3', '3시간'], ['6', '6시간'], ['12', '12시간'], ['24', '24시간']]
 const KINDS = { orca: 'Orca', editor: '에디터', chat: '채팅 앱', cli: '에이전트 CLI' }
-const AUTO_KINDS = { orca: ['Orca 자동화 · 봇', 'bot'], task: ['작업 스케줄러', 'clock'], ingest: ['위키 정리', 'book'] }
+const AUTO_KINDS = { orca: ['Orca 자동화 · 봇', 'bot'], task: ['작업 스케줄러', 'clock'], claude: ['Claude 앱 예약 작업', 'bot'], ingest: ['위키 정리', 'book'] }
 const TABS = [['work', '작업', 'pulse'], ['apps', '앱', 'apps'], ['auto', '자동화', 'zap'], ['usage', '사용량', 'gauge'], ['settings', '설정', 'gear']]
 
 const host = window.chrome?.webview || null
@@ -53,7 +53,7 @@ const main = $('main')
 const state = {
   tab: 'work', pc: 'all', data: null, error: '',
   prefs: { notifyAttention: true, notifyDone: true, notifyOtherPcs: true, closedRange: '24', showAuto: true, tab: 'work' },
-  tabLoaded: false, open: new Set(), more: {}, busy: new Set(), confirm: '', loading: false,
+  tabLoaded: false, open: new Set(), more: {}, busy: new Set(), confirm: '', loading: false, programTasks: new Set(),
   convo: new Map(), drafts: {},
   screens: null,   // from the taskbar app: { current, options: [{ value, label }] }
   settings: null, settingsAt: 0, settingsError: ''   // GET /api/settings, loaded when the 설정 tab opens
@@ -270,7 +270,7 @@ function renderHeader() {
     work: all.filter((a) => a.state === 'working' || a.state === 'attention').length,
     att: all.filter((a) => a.state === 'attention').length,
     apps: pcs().reduce((n, p) => n + p.apps.filter((a) => a.running !== false).length, 0),
-    auto: pcs().reduce((n, p) => n + (p.automations?.items || []).filter((a) => a.enabled).length, 0)
+    auto: pcs().reduce((n, p) => n + (p.automations?.items || []).filter((a) => a.enabled && a.group !== 'program').length, 0)
   }
   $('tabs').replaceChildren(...TABS.map(([id, label, icon]) => {
     const n = id === 'work' ? (counts.att || counts.work) : id === 'apps' ? counts.apps : id === 'auto' ? counts.auto : undefined
@@ -452,6 +452,7 @@ function autoRow(p, a) {
       el('div', { class: 'actions' },
         a.ops.includes(a.enabled ? 'disable' : 'enable') ? button(a.enabled ? 'disable' : 'enable') : null,
         a.ops.includes('run') && !a.running ? button('run') : null,
+        a.openApp ? el('button', { class: 'btn', disabled: state.busy.has(`open:${p.pc}|${a.key}`), title: '이 예약 작업은 그 앱에서만 바꿀 수 있어요', onclick: () => act(`open:${p.pc}|${a.key}`, () => go('app', { pc: p.pc, appId: a.openApp })) }, '열기') : null,
         ...pending.map((r) => el('span', { class: 'tag att', title: `${r.from}에서 ${clock(r.at)}에 요청` }, `요청 대기: ${OPS[r.op] || r.op}`)))))
 }
 function renderAuto() {
@@ -460,10 +461,21 @@ function renderAuto() {
     if (multi()) out.push(el('div', { class: 'pc-h' }, p.local ? `${p.pc} (이 PC)` : `${p.pc} · ${ago(p.at)} 기준 · 조작은 그 PC의 다음 동기화 때(3~10분) 반영`))
     const items = p.automations?.items || []
     for (const [kind, [title, icon]] of Object.entries(AUTO_KINDS)) {
-      const list = items.filter((a) => a.kind === kind)
+      const list = items.filter((a) => a.kind === kind && a.group !== 'program')
       if (!list.length) continue
       const sec = el('section', { class: 'sec' }, el('div', { class: 'sec-h' }, svg(icon, 'kind-ico'), title, el('span', { class: 'count' }, `${list.filter((a) => a.enabled).length}/${list.length} 켜짐`)))
       for (const a of list) sec.append(autoRow(p, a))
+      out.push(sec)
+    }
+    // tasks programs installed for themselves (updaters, helpers): folded away at the bottom
+    const programs = items.filter((a) => a.group === 'program')
+    if (programs.length) {
+      const open = state.programTasks.has(p.pc)
+      const sec = el('section', { class: 'sec' }, el('div', {
+        class: 'sec-h fold', role: 'button', tabindex: '0', title: open ? '접기' : '펼쳐 보기',
+        onclick: () => { if (open) state.programTasks.delete(p.pc); else state.programTasks.add(p.pc); render() }
+      }, svg('clock', 'kind-ico'), `프로그램이 등록한 작업 ${open ? '▾' : '▸'}`, el('span', { class: 'count' }, `${programs.filter((a) => a.enabled).length}/${programs.length} 켜짐`)))
+      if (open) for (const a of programs) sec.append(autoRow(p, a))
       out.push(sec)
     }
     if (p.automations?.orcaError) out.push(el('div', { class: 'note' }, `Orca 자동화를 읽지 못했어요 (Orca가 꺼져 있을 수 있어요): ${p.automations.orcaError}`))
