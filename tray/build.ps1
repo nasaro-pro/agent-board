@@ -104,3 +104,11 @@ if (-not $node) { $node = 'node' }
 $cfg = [ordered]@{ root = (Resolve-Path $Root).Path; port = $Port; node = $node } | ConvertTo-Json
 [IO.File]::WriteAllText((Join-Path $out 'config.json'), $cfg, (New-Object Text.UTF8Encoding $false))
 Write-Host "Built $exe"
+
+# ---------- 5. start it again (only when it was running) ----------
+# Through the scheduled task, so it does not belong to whatever started this build (an AI session's
+# shell: closing that session would take the board down with it). A first install starts it in install.ps1.
+if ($running.Count -gt 0) {
+  try { Start-ScheduledTask -TaskName 'AgentBoard' -ErrorAction Stop; Write-Host 'Started again by the scheduled task AgentBoard' }
+  catch { Write-Warning "Not started again: scheduled task AgentBoard missing or disabled ($($_.Exception.Message)). Start it from the Start menu." }
+}
