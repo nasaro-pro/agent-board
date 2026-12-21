@@ -13,8 +13,11 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { ROOT, HUB, HOST, STATE, PORT } from './lib/paths.mjs';
 import { log, pidAlive, HttpError } from './lib/util.mjs';
-import { getLive, refresh, snapshot, automationRequest, startLive } from './lib/live.mjs';
+import { getLive, refresh, snapshot, automationRequest, startLive, sessionFiles } from './lib/live.mjs';
 import { observe, trayState, getPrefs, setPrefs } from './lib/events.mjs';
+import { rooms as inboxRooms, roomNotices, markRead, leave as leaveRoom, watchAutomations } from './lib/inbox.mjs';
+import { recentMessages } from './lib/transcripts.mjs';
+import { createAsk, getAsk, answerAsk } from './lib/asks.mjs';
 import { showInOrca, reopenInOrca, sendToAgent, readAgent, startOrca } from './lib/orca.mjs';
 import { launchApp, openInEditor } from './lib/apps.mjs';
 import { getSettings, setHubSettings } from './lib/settings.mjs';
@@ -153,6 +156,7 @@ async function focusApp({ pc, appId, bring }) {
 async function live() {
   const data = await getLive();
   observe(data);
+  try { watchAutomations(data.pcs.find((p) => p.local)?.automations?.items); } catch (e) { log(`automation watch: ${e.message}`); }
   return data;
 }
 
@@ -185,10 +189,21 @@ const routes = {
   'POST /api/focus': (b) => focusRow({ pc: s(b.pc), key: s(b.key), bring: !!b.bring }),
   'POST /api/focus-app': (b) => focusApp({ pc: s(b.pc), appId: s(b.appId), bring: !!b.bring }),
   'GET /api/conversation': async (q) => {
-    const row = (await snapshot()).agents.find((a) => a.key === s(q.get('key')));
-    if (!row?.orca) throw new HttpError(404, 'Orca 세션이 아니에요');
-    return readAgent(row.orca.orcaSessionId);
+    const key = s(q.get('key'));
+    const row = (await snapshot()).agents.find((a) => a.key === key);
+    if (row?.orca) return readAgent(row.orca.orcaSessionId);
+    // a session outside Orca: its own file (the 알림 tab shows its latest messages)
+    const f = sessionFiles.get(key);
+    if (!f) throw new HttpError(404, '이 세션의 대화 기록을 찾지 못했어요');
+    return { ok: true, entries: recentMessages(f.kind, f.file, 16), state: row?.state || '' };
   },
+  'GET /api/inbox': () => inboxRooms(),
+  'GET /api/inbox/room': (q) => ({ room: s(q.get('id')), notices: roomNotices(s(q.get('id')), Math.min(2000, Number(q.get('limit')) || 300)) }),
+  'POST /api/inbox/read': (b) => markRead(s(b.room)),
+  'POST /api/inbox/leave': (b) => leaveRoom(s(b.room)),
+  'POST /api/ask': (b) => createAsk(b),
+  'GET /api/ask': (q) => getAsk(s(q.get('id'))),
+  'POST /api/ask/answer': (b) => answerAsk(s(b.id), s(b.answer)),
   'POST /api/send': async (b) => {
     if (s(b.pc) !== HOST) throw new HttpError(400, '다른 PC의 세션에는 그 PC에서 보내야 해요');
     const text = s(b.text).trim();

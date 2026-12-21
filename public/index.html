@@ -10,8 +10,11 @@
     <div class="app">
       <header class="top">
         <div class="bar">
-          <h1>에이전트 현황</h1>
+          <button class="icon-btn" id="back" title="두 칸으로 돌아가기" aria-label="돌아가기" hidden></button>
+          <h1 id="title">에이전트 현황</h1>
           <div class="pills" id="pills"></div>
+          <div class="minitabs" id="minitabs" hidden></div>
+          <button class="icon-btn" id="pin" title="옆에 고정" aria-label="옆에 고정" aria-pressed="false" hidden></button>
           <button class="icon-btn" id="refresh" title="지금 새로 고침" aria-label="새로 고침"></button>
           <button class="icon-btn" id="close" title="닫기 (Esc)" aria-label="닫기"></button>
         </div>

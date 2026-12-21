@@ -10,13 +10,16 @@ Windows 작업 표시줄에서 **지금 어떤 AI 에이전트가 무엇을 하�
 
 - **작업 표시줄 버튼과 트레이 아이콘**: 누르면 바로 위로 현황판이 열리고, 바깥을 누르거나 Esc를 누르면 닫힙니다. 가장자리를 끌어 크기를 바꾸면 다음에도 그 크기로 열립니다. 모니터가 여럿이면 띄울 화면을 고를 수 있습니다(현황판 설정 탭이나 트레이 아이콘 오른쪽 클릭 → '현황판 띄울 화면': 누른 버튼이 있는 화면 / 화면 1 / 화면 2 …). 다른 화면을 고르면 그 화면의 오른쪽 아래에 열립니다.
 - **색과 숫자 배지**: 주황이면 내 차례(승인이나 답을 기다림)가 그 개수만큼 있다는 뜻이고, 파랑이면 작업 중인 에이전트 수입니다. 모두 쉬면 회색, 로컬 서버가 응답하지 않으면 빨간 `!`입니다.
-- **알림**: 에이전트가 내 답을 기다리거나 작업을 끝내면 Windows 알림으로 알려 줍니다(설정 탭에서 끌 수 있음).
+- **알림 팝업**: 에이전트가 내 답을 기다리거나 작업을 끝낼 때, 직접 만든 예약 작업이나 위키 정리가 실패할 때, 스크립트가 `notify.mjs`로 글을 올릴 때 화면 구석에 작은 카드가 뜹니다(현황판이 직접 그리며 키보드를 빼앗지 않음, 기본 2초, 최대 3개 쌓임). 누르면 그 알림의 방이 열립니다. 설정 탭에서 표시 시간(1~10초)·마우스 올리면 유지·띄울 화면을 바꾸고, 카드를 끌어 옮기면 그 자리를 기억합니다('위치 처음대로'로 되돌림). 사이드바가 떠 있으면 팝업 없이 사이드바에만 보입니다.
+- **옆에 고정(사이드바)**: 📌를 누르면(또는 트레이 메뉴 '옆에 고정') 현황판이 늘 위에 떠 있는 긴 창이 됩니다. 위 칸은 알림, 아래 칸은 작업이고 가운데 경계를 끌어 나눕니다. 머리 부분을 끌어 옮기고 네 모서리로 크기를 바꾸며, 자리와 고정 상태를 기억합니다(고정한 채 끄면 다음에도 고정으로 뜸). 위쪽 작은 버튼으로 앱·자동화·사용량·설정을 창 전체에 띄우고 ←로 돌아옵니다.
+- **안 읽은 알림 숫자**: 아이콘 오른쪽 위에 빨간 원으로 보입니다(10개부터 `9+`).
 
 ### 현황판
 
 | 탭 | 보여 주는 것 |
 |---|---|
 | **작업** (파랑) | 세션을 상태별로 보여 줍니다: **작업 중 · 내 차례 · 쉬는 중**(답은 끝났고 창은 열림) · **닫힘**(오늘 또는 최근 1~24시간). 줄마다 제목, 모델, 계정, 시작 위치(Orca 채팅, 터미널, VS Code 확장, 자동 실행…), 폴더가 나옵니다. → 를 누르면 그 세션이 돌던 원래 앱을 띄웁니다(Orca는 그 채팅 탭·터미널·봇 채팅으로 바로, 다른 앱은 그 창, 닫힌 세션은 그 앱에서 다시 열기 — 터미널 CLI는 새 터미널 창에서 이어 열기, 에디터 확장의 Claude Code 대화는 그 에디터에서 폴더와 그 대화 탭까지). 팝업은 닫히지 않습니다. Orca 세션은 줄을 펼치면 최근 대화와 입력창이 나와 여기서 바로 메시지를 보냅니다(`보내기`는 지금 턴 뒤에, `끼어들기`는 지금 하는 일에 바로). |
+| **알림** (장미) | 카톡처럼 방 목록입니다. AI 세션마다 방(알림이 온 세션), `자동화` 방(실패), 스크립트가 만든 방이 생기고, 승인·답을 기다리는 AI 방은 맨 위에 묶이며 나머지는 마지막 소식 순입니다. 방에 들어가면 알림이 위에서 아래로 쌓여 최신이 맨 아래입니다. AI 방은 최근 대화를 말풍선(내 글은 노랑)으로 보여 주고, Orca 세션이면 맨 아래 입력창으로 보냅니다. 링크는 기본 브라우저로 엽니다. 방을 열면 읽음, `나가기`는 목록에서만 빼며(새 알림이 오면 다시 뜸) 기록은 지우지 않습니다. 설정 탭의 알림 스위치를 끄면 그 팝업과 방 기록이 둘 다 꺼집니다. |
 | **앱** (보라) | 이 PC에 설치된 AI 앱과 에이전트 CLI를 찾아 켜짐·꺼짐으로 나눕니다(Antigravity는 Claude Code를 쓰는 Antigravity IDE). VS Code 계열 에디터의 Claude Code·Codex 확장 세션은 실제로 돈 에디터(VS Code, Antigravity IDE, Cursor…)로 표시하고 그 에디터로 다시 엽니다. 켜진 앱은 창 수와 열린 세션 수, `앞으로` 버튼을, 꺼진 앱은 `열기` 버튼을 보여 줍니다(앱은 시작 메뉴로, CLI는 자기 터미널 창으로 켭니다). |
 | **자동화** (초록) | Orca 자동화·봇, 작업 스케줄러 작업(직접 만든 작업은 위에, 프로그램이 등록한 업데이트 작업 등은 맨 아래 접힌 칸에), Claude 앱 예약 작업(`열기`로 앱에서 관리), (허브가 있으면) 위키 정리입니다. 상태, 일정, 다음·마지막 실행을 보여 주고 `켜기` · `끄기` · `지금 실행`을 할 수 있습니다(끄기와 실행은 한 번 더 눌러 확인). |
 | **사용량** (청록) | 설치된 AI마다, 계정마다 구독 한도 사용률을 막대로 보여 줍니다(5시간·주간·월간 등, 초기화 시각 포함). 값이 없으면 이유를 적습니다. 맨 아래 띠에는 AI마다 지금 쓰는 계정의 값이 늘 보입니다. Orca가 켜져 있으면 Orca가 읽은 값(`orca account list`)을 쓰고, 꺼져 있으면 세션 파일에 남은 값만 씁니다. |
@@ -36,6 +39,19 @@ Windows 작업 표시줄에서 **지금 어떤 AI 에이전트가 무엇을 하�
 | 그 밖의 한도(Antigravity · Cursor · Copilot · Gemini · Grok…)와 계정별 값 | Orca가 켜져 있으면 Orca가 직접 읽어 화면 아래에 보여 주는 값(`orca account list`)을 그대로 가져옵니다. agent-board는 로그인 정보를 읽거나 회사 서버에 묻지 않습니다. Orca가 없으면 세션 파일에 남은 Claude·Codex·Copilot 값만 보이고 나머지는 `--`입니다. ChatGPT 앱과 Microsoft Copilot 앱은 어느 쪽에도 값이 없습니다. |
 
 Orca 밖 CLI의 승인 대기는 정확히 알 수 없습니다. 도구를 부른 뒤 2분 넘게 기록이 멈추면 "쉬는 중"으로 바뀌고 "승인 대기일 수 있음"이 붙습니다.
+
+### 알림 통로 (`notify.mjs`)
+
+어떤 스크립트든 한 줄로 알림 방에 글을 올립니다. 현황판 서버가 꺼져 있어도 저장되고, 켜지면 몇 초 안에 방과 팝업에 나옵니다.
+
+```powershell
+node notify.mjs --room news --room-title "뉴스" --icon news --title "새 소식 3건" --file summary.md
+node notify.mjs --room auto --title "백업: 실패" --text "디스크가 가득 찼어요"
+```
+
+`--room`(방 id, `auto`는 자동화 방) · `--room-title`(목록에 보일 이름) · `--icon`(`auto` `chat` `news` `bot` `alert` `info`) · `--title` · `--text` 또는 `--file`(`-`면 표준 입력, `**굵게**`·`- 항목`·`> 인용`·링크 표시) · `--no-wiki`(허브가 있을 때 위키 기록에서 빼기).
+
+화면을 잠깐 써야 하는 스크립트는 먼저 물을 수 있습니다: `POST /api/ask`에 `{ title, body, buttons: [{ id, label }], seconds, raise }`(헤더 `X-Agent-Board: 1`)를 보내면 버튼과 남은 시간이 있는 카드가 뜨고(사이드바가 떠 있어도), `GET /api/ask?id=`로 답(`answer`)이나 시간 초과(`expired`)를 받습니다. `raise`에 프로그램 이름을 주면 첫 버튼을 눌렀을 때 그 창을 앞으로 올립니다(눌린 순간에만 Windows가 허락함).
 
 ### 필요한 것
 
@@ -73,7 +89,8 @@ powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\agent-board\install.p
 
 ### 저장하거나 올리는 것
 
-- 이 PC에만: `state/`(허브가 있으면 허브의 `state/`) 안의 한도 기록, 알림 설정, 요청 처리 기록, 그리고 `%LOCALAPPDATA%\AgentBoard`(창 크기, WebView2 데이터).
+- 이 PC에만: `state/`(허브가 있으면 허브의 `state/`) 안의 한도 기록, 알림 설정, 요청 처리 기록, 알림 방(`state/inbox/`, 방마다 `.jsonl`, 지우지 않음)과 질문(`state/asks.json`, 1시간 보관), 그리고 `%LOCALAPPDATA%\AgentBoard`(창 크기, 사이드바 자리, 팝업 설정, WebView2 데이터).
+- 허브(llm-wiki)가 있으면 AI 방 밖의 알림(요약·보고)은 위키 원본 `raw/<PC>/알림/<YYYY-MM>.md`에도 최신이 맨 위로 적히고(비밀값 가림), 위키 정리가 쓸 만한 정보를 주제 페이지에 녹입니다.
 - 허브가 있을 때만 비공개 저장소로: 세션 제목, 마지막 답변 앞부분(240자, 비밀값 가림), 폴더, 모델, 계정 이름(이메일은 `ab***@도메인`), 앱 이름과 개수, 한도, 자동화 상태. 명령줄, 창 제목, 프로세스 번호는 올리지 않습니다.
 - 서버는 `127.0.0.1`에서만 열립니다. 바꾸는 요청은 JSON 본문과 `X-Agent-Board` 헤더가 있어야 해서 다른 웹페이지가 보낼 수 없습니다.
 
@@ -101,6 +118,7 @@ powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\agent-board\uninstall
 | `lib/transcripts.mjs` | 세션 파일을 새로 붙은 부분만 읽기: 모델, 시작 위치, 상태, 날짜별 토큰, 한도 |
 | `lib/orca.mjs` · `apps.mjs` · `usage.mjs` · `automations.mjs` · `events.mjs` | Orca, 실행 중인 앱, 한도, 자동화, 알림 |
 | `lib/statusline.mjs` · `claude-statusline.mjs` | Claude 상태줄 감싸기와 한도 기록 |
+| `lib/inbox.mjs` · `lib/asks.mjs` · `notify.mjs` | 알림 방(저장·읽음·나가기·자동화 실패·위키 기록), 질문 카드, 스크립트용 알림 통로 |
 | `public/` | 현황판 화면(HTML·CSS·JS, 빌드 없음) |
 | `tray/AgentBoard.cs` · `tray/build.ps1` | 작업 표시줄 프로그램(C#, WebView2)과 빌드 |
 | `install.ps1` · `uninstall.ps1` | 설치와 제거 |
@@ -115,19 +133,35 @@ See **what every AI agent is doing right now** from the Windows taskbar: Claude 
 
 - **A taskbar button and a tray icon.** Click either and the board opens right above it. Click anywhere else or press Esc to close it. Resize it by its edges, and it keeps that size. With several monitors, pick where it opens (the board's Settings tab, or right-click the tray icon → the screen of the button pressed / screen 1 / screen 2 …); another screen gets it in its bottom-right corner.
 - **Colour and count badge.** Amber with a number means that many agents wait for you (approval or an answer). Blue with a number counts the agents working. Grey means all rest, and a red `!` means the local server does not answer.
-- **Notifications** when an agent waits for you or finishes (turn them off in the Settings tab).
+- **Pop-ups** when an agent waits for you or finishes, when one of your scheduled tasks or the wiki ingest fails, and when a script posts with `notify.mjs`: a small card in a corner of the screen, drawn by the app without taking the keyboard (2 s by default, up to three stacked). Click one to open its room. The Settings tab sets how long (1–10 s), whether it stays under the pointer, and the screen; drag a card to move them all, and the place is kept (`위치 처음대로` puts it back). While the pinned window is shown there are no pop-ups.
+- **Pinned window.** The 📌 button (or the tray menu) turns the board into a tall window that stays on top: notices above, work below, the bar between them dragged to share the height. Move it by its header, size it by its edges; its place and the pinned state are kept, and a board left pinned comes back pinned. Small buttons on top show apps, automations, usage and settings over the whole window; ← goes back.
+- **Unread notices** as a red count at the icons' top right (`9+` from ten).
 
 ### The board
 
 | Tab | Shows |
 |---|---|
 | **Work** (blue) | Sessions by state: **working · your turn · idle** (answered, still open) · **closed** (today or the last 1–24 h). Each row has the title, model, account, where it started (Orca chat, terminal, VS Code extension, automated run…) and the folder. The → button brings up the app the session ran in (straight to Orca's chat tab, terminal or bot chat; another app's window; a closed session reopened in its app, a terminal CLI resumed in a new terminal window, a Claude Code conversation from an editor extension opened in that editor, folder and conversation tab), and the board stays open. Expand an Orca session to see its latest messages and send one from here (send queues behind the running turn; steer reaches it now). |
+| **Notices** (rose) | Rooms like a chat app's: one per AI session that told you something, the `자동화` room (failures), and rooms scripts create. AI rooms waiting for you stay on top, the rest go by their last notice. Inside a room notices run top to bottom, newest last; an AI room shows the session's latest messages as bubbles (yours yellow), and an Orca session gets an input at the bottom. Links open in the default browser. Opening a room marks it read; Leave takes it off the list (a new notice brings it back) and keeps its notices. The Settings tab's notification switches turn off both the pop-up and the room's record. |
 | **Apps** (violet) | AI apps and agent CLIs installed on the PC, split into running and off. Running ones show windows and open sessions with a button to bring them forward; off ones get an Open button (apps through the Start menu, CLIs in their own terminal window). |
 | **Automations** (green) | Orca automations and bots, scheduled tasks (your own on top; the ones programs register for themselves, such as updaters, folded at the bottom), Claude desktop scheduled tasks (`Open` manages them in the app), and (with a hub) the wiki ingest. Each shows its state, schedule, and next and last run, with on / off / run now (off and run ask for a second click). |
 | **Usage** (cyan) | Subscription limit bars for every installed AI and every account (5-hour, weekly, monthly…) with reset times, or why there is no number. The strip at the bottom always shows the account in use for each AI. With Orca running it uses what Orca reads (`orca account list`); without it, what session files hold. |
 | **Settings** (grey) | Notifications (your turn, finished, other PCs), showing automated runs, the screen to open on. With a hub, also the hub's settings for this PC only: the **intent-check level 1–5** every AI gets (1 = the AI's own behaviour, 2 = ask only at big forks, 3 = ask about anything not settled, 4 = also ask about details and confirm a summary, 5 = nothing runs until everything is decided), the Korean-reply and answer-format rules on or off, and the wiki ingest and retrieval settings. A rule change runs the hub's `install-rag-hooks.mjs --rules`, which rewrites each AI's instruction file at once; the per-message hooks use the new value from the next message. Values are saved in `<hub>/config/pc/<PC>.json`. |
 
 Where it reads things from: Orca's CLI and its session database (read-only); Claude Code's transcripts and `sessions/<pid>.json`; the session files of Codex, Copilot CLI and Gemini CLI; OpenCode's database (read-only); the process list. Claude's limits come from the `rate_limits` Claude Code passes to its status line. The server wraps the status line command of each Claude config that has one with `claude-statusline.mjs`, which records them and still runs the original command. Configs without a status line are left alone, and Claude then shows `--`. Status lines exist only in terminals, so use Claude Code in a terminal once for values to appear. Codex and Copilot limits come from their session files. With Orca running, every AI's limits for every account come from what Orca already reads for its own status bar (`orca account list`). agent-board never reads sign-in tokens or asks providers itself; without Orca, other limits show `--`.
+
+### Notices from scripts (`notify.mjs`)
+
+Any script posts to a room with one line. It is saved even while the server is down and shows up within seconds once it runs.
+
+```powershell
+node notify.mjs --room news --room-title "News" --icon news --title "3 new items" --file summary.md
+node notify.mjs --room auto --title "Backup: failed" --text "The disk is full"
+```
+
+`--room` (an id; `auto` is the automations room), `--room-title`, `--icon` (`auto` `chat` `news` `bot` `alert` `info`), `--title`, `--text` or `--file` (`-` for standard input; `**bold**`, `- items`, `> quotes` and links are shown), `--no-wiki` (keep it out of the wiki record with a hub).
+
+A script that needs the screen for a while can ask first: `POST /api/ask` with `{ title, body, buttons: [{ id, label }], seconds, raise }` (header `X-Agent-Board: 1`) shows a card with the buttons and the time left (also over the pinned window), and `GET /api/ask?id=` returns the `answer` or `expired`. With `raise` (a program name) the first button also brings that program's window forward (Windows allows it only at the click).
 
 ### Requirements
 
@@ -162,7 +196,8 @@ Set `AGENT_BOARD_HUB` (or `AI_HUB_DIR`) to point elsewhere, or `AGENT_BOARD_HUB=
 
 ### What it keeps or publishes
 
-- **On this PC only:** limit records, notification settings and request results under `state/` (the hub's `state/` when there is a hub), and `%LOCALAPPDATA%\AgentBoard` (window size, WebView2 data).
+- **On this PC only:** limit records, notification settings, request results, the notice rooms (`state/inbox/`, one `.jsonl` per room, never deleted) and questions (`state/asks.json`, kept an hour) under `state/` (the hub's `state/` when there is a hub), and `%LOCALAPPDATA%\AgentBoard` (window size, pinned place, pop-up settings, WebView2 data).
+- **With a hub (llm-wiki):** notices outside the AI rooms (summaries, reports) are also written to the wiki's raw record `raw/<PC>/알림/<YYYY-MM>.md`, newest first and with secrets masked, and the wiki ingest folds what is useful into its topic pages.
 - **To your private repository, only with a hub:** session titles, the start of the last reply (240 characters, secrets masked), folders, models, account names (emails shown as `ab***@domain`), app names and counts, limits, and automation states. Command lines, window titles and process ids are never published.
 - **The server:** it listens on `127.0.0.1` only. Changes need a JSON body and the `X-Agent-Board` header, so other web pages cannot send them.
 

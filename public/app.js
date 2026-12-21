@@ -43,7 +43,9 @@ const STATES = [
 const RANGES = [['today', '오늘'], ['1', '1시간'], ['3', '3시간'], ['6', '6시간'], ['12', '12시간'], ['24', '24시간']]
 const KINDS = { orca: 'Orca', editor: '에디터', chat: '채팅 앱', cli: '에이전트 CLI' }
 const AUTO_KINDS = { orca: ['Orca 자동화 · 봇', 'bot'], task: ['작업 스케줄러', 'clock'], claude: ['Claude 앱 예약 작업', 'bot'], ingest: ['위키 정리', 'book'] }
-const TABS = [['work', '작업', 'pulse'], ['apps', '앱', 'apps'], ['auto', '자동화', 'zap'], ['usage', '사용량', 'gauge'], ['settings', '설정', 'gear']]
+const TABS = [['work', '작업', 'pulse'], ['inbox', '알림', 'bell'], ['apps', '앱', 'apps'], ['auto', '자동화', 'zap'], ['usage', '사용량', 'gauge'], ['settings', '설정', 'gear']]
+/** Room icons for notices (notify.mjs --icon): [icon, colour variable]. AI rooms show the AI's logo. */
+const ROOM_ICONS = { auto: ['zap', '--c-auto'], chat: ['chat', '--c-inbox'], news: ['news', '--c-usage'], bot: ['bot', '--c-apps'], alert: ['alert', '--danger'], info: ['bell', '--c-inbox'] }
 
 const host = window.chrome?.webview || null
 const tell = (msg) => { try { host?.postMessage(msg) } catch { /* not in the taskbar app */ } }
@@ -55,7 +57,12 @@ const state = {
   prefs: { notifyAttention: true, notifyDone: true, notifyOtherPcs: true, closedRange: '24', showAuto: true, tab: 'work' },
   tabLoaded: false, open: new Set(), more: {}, busy: new Set(), confirm: '', loading: false, programTasks: new Set(),
   convo: new Map(), drafts: {},
+  // 알림: rooms from GET /api/inbox; `room` is the open one; its notices load from /api/inbox/room
+  inbox: { rooms: [], unread: 0, loaded: false, error: '' }, room: null, notices: new Map(), leaving: '',
+  // the taskbar app's "옆에 고정" window: 알림 above, 작업 below; pinView is another tab shown over both
+  pinned: false, pinView: null,
   screens: null,   // from the taskbar app: { current, options: [{ value, label }] }
+  toast: null,     // the taskbar app's pop-up settings: { seconds, hold, screen, options: [{ value, label }] }
   settings: null, settingsAt: 0, settingsError: ''   // GET /api/settings, loaded when the 설정 tab opens
 }
 
@@ -83,7 +90,14 @@ const ICONS = {
   gauge: ['M12 14l4-4', 'M3.3 19a10 10 0 1 1 17.4 0'],
   bot: ['M12 8V4', 'M8 4h8', 'M5 8h14v10H5z', 'M9 13h.01', 'M15 13h.01'],
   clock: ['M12 7v5l3 2', 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z'],
-  book: ['M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z', 'M4 19V5']
+  book: ['M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z', 'M4 19V5'],
+  bell: ['M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9', 'M10.3 21a1.94 1.94 0 0 0 3.4 0'],
+  pin: ['M12 17v5', 'M9 10.8V4h6v6.8l2.6 3.2H6.4z', 'M8 4h8'],
+  back: ['M19 12H5', 'M11 18l-6-6 6-6'],
+  chat: ['M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.9A8 8 0 1 1 21 12z'],
+  news: ['M4 5h12v14H6a2 2 0 0 1-2-2z', 'M16 9h4v8a2 2 0 0 1-4 0', 'M8 9h4', 'M8 13h4'],
+  alert: ['M12 9v4', 'M12 17h.01', 'M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z'],
+  leave: ['M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4', 'M16 17l5-5-5-5', 'M21 12H9']
 }
 function svg(name, cls = '') {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
@@ -179,7 +193,9 @@ async function sync(fresh = false) {
   state.loading = true
   paintRefresh()
   try {
+    const inbox = loadInbox()
     state.data = await api(fresh ? 'POST' : 'GET', fresh ? '/api/refresh' : '/api/live', fresh ? {} : undefined)
+    await inbox
     state.error = ''
     if (!state.tabLoaded) {
       state.prefs = { ...state.prefs, ...(await api('GET', '/api/prefs')) }
@@ -193,6 +209,32 @@ async function sync(fresh = false) {
   } finally {
     state.loading = false
   }
+  render()
+}
+
+/** The 알림 rooms; the open room's notices again when it got a new one. */
+async function loadInbox() {
+  try {
+    const r = await api('GET', '/api/inbox')
+    state.inbox = { rooms: r.rooms || [], unread: r.unread || 0, loaded: true, error: '' }
+  } catch (err) {
+    state.inbox = { ...state.inbox, loaded: true, error: err?.message || String(err) }
+  }
+  const open = state.room && state.inbox.rooms.find((x) => x.id === state.room)
+  const n = state.room && state.notices.get(state.room)
+  if (open && (!n || n.lastAt !== open.lastAt)) void loadNotices(state.room)
+}
+async function loadNotices(id) {
+  const cur = state.notices.get(id) || { list: null, error: '', lastAt: 0 }
+  if (cur.loading) return
+  cur.loading = true
+  state.notices.set(id, cur)
+  try {
+    const r = await api('GET', `/api/inbox/room?id=${encodeURIComponent(id)}`)
+    cur.list = r.notices || []
+    cur.error = ''
+    cur.lastAt = cur.list.length ? cur.list[cur.list.length - 1].at : 0
+  } catch (err) { cur.list = cur.list || []; cur.error = err?.message || String(err) } finally { cur.loading = false }
   render()
 }
 
@@ -272,13 +314,36 @@ function renderHeader() {
     apps: pcs().reduce((n, p) => n + p.apps.filter((a) => a.running !== false).length, 0),
     auto: pcs().reduce((n, p) => n + (p.automations?.items || []).filter((a) => a.enabled && a.group !== 'program').length, 0)
   }
+  const unread = state.inbox.unread
+  $('tabs').hidden = state.pinned
   $('tabs').replaceChildren(...TABS.map(([id, label, icon]) => {
-    const n = id === 'work' ? (counts.att || counts.work) : id === 'apps' ? counts.apps : id === 'auto' ? counts.auto : undefined
+    const n = id === 'work' ? (counts.att || counts.work) : id === 'inbox' ? (unread || undefined) : id === 'apps' ? counts.apps : id === 'auto' ? counts.auto : undefined
     return el('button', {
       class: `tab${state.tab === id ? ' on' : ''}`, 'data-tab': id, role: 'tab', 'aria-selected': String(state.tab === id),
-      onclick: () => { state.tab = id; main.scrollTop = 0; if (id === 'settings') void loadSettings(); void savePrefs({ tab: id }) }
-    }, svg(icon), label, n !== undefined && state.data ? el('span', { class: `n${id === 'work' && counts.att ? ' att' : ''}` }, String(n)) : null)
+      onclick: () => { if (id === 'inbox' && state.tab === 'inbox') state.room = null; state.tab = id; main.scrollTop = 0; if (id === 'settings') void loadSettings(); void savePrefs({ tab: id }) }
+    }, svg(icon), label, n !== undefined && (state.data || id === 'inbox') ? el('span', { class: `n${id === 'work' && counts.att ? ' att' : ''}${id === 'inbox' ? ' unread' : ''}` }, n > 99 ? '99+' : String(n)) : null)
   }))
+
+  // the pin, and in the pinned window the other tabs as small buttons (they open over both panes)
+  const pin = $('pin')
+  pin.hidden = !host
+  pin.classList.toggle('on', state.pinned)
+  pin.title = state.pinned ? '고정 풀기 (현황판으로 돌아가기)' : '옆에 고정 (항상 위에 떠 있는 긴 창)'
+  pin.setAttribute('aria-pressed', String(state.pinned))
+  pin.replaceChildren(svg('pin'))
+  $('close').title = state.pinned ? '작업 표시줄로 내리기 (고정은 그대로)' : '닫기 (Esc)'
+  const back = $('back')
+  back.hidden = !(state.pinned && state.pinView)
+  back.replaceChildren(svg('back'))
+  $('title').textContent = state.pinned && state.pinView ? TABS.find(([id]) => id === state.pinView)?.[1] || '에이전트 현황' : '에이전트 현황'
+  const mini = $('minitabs')
+  mini.hidden = !state.pinned
+  if (state.pinned) {
+    mini.replaceChildren(...TABS.filter(([id]) => id !== 'work' && id !== 'inbox').map(([id, label, icon]) => el('button', {
+      class: `icon-btn sm${state.pinView === id ? ' on' : ''}`, 'data-tab': id, title: label, 'aria-label': label,
+      onclick: () => { state.pinView = state.pinView === id ? null : id; main.scrollTop = 0; if (id === 'settings') void loadSettings(); render() }
+    }, svg(icon))))
+  }
 }
 
 // ---------- 작업 ----------
@@ -372,6 +437,12 @@ setInterval(() => {
     const p = (state.data?.pcs || []).find((x) => x.pc === pc && x.local)
     if (p?.agents.some((a) => a.key === key && a.orca)) void loadConvo(key)
   }
+  // an open AI room shows that session's latest messages
+  const showsInbox = state.pinned ? !state.pinView : state.tab === 'inbox'
+  if (showsInbox && state.room?.startsWith('ai:')) {
+    const row = liveRowOf(state.inbox.rooms.find((x) => x.id === state.room))
+    if (row?.local) void loadConvo(row.key)
+  }
 }, 3000)
 
 function renderWork() {
@@ -387,6 +458,223 @@ function renderWork() {
     if (list.length > limit) sec.append(el('button', { class: 'more', onclick: () => { state.more[s.id] = true; render() } }, `${list.length - limit}개 더 보기`))
     return sec
   })
+}
+
+// ---------- 알림 ----------
+// Rooms like a chat app's: one per AI session that told you something, the 자동화 room, and whatever scripts
+// post (notify.mjs). AI rooms waiting for you stay on top; the rest go by their last notice. Inside a room the
+// notices run top to bottom, newest last; an AI room also shows the session's latest messages as bubbles
+// and, for an Orca session, an input to answer it.
+const DAYS = ['일', '월', '화', '수', '목', '금', '토']
+const dayLabel = (t) => { const d = new Date(t); return `${d.getMonth() + 1}월 ${d.getDate()}일 (${DAYS[d.getDay()]})` }
+const hhmm = (t) => new Date(t).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false })
+function liveRowOf(room) {
+  const m = room?.meta
+  if (!m) return null
+  const p = (state.data?.pcs || []).find((x) => x.pc === m.pc)
+  const a = p?.agents.find((x) => x.key === m.key)
+  return a ? { ...a, pc: p.pc, local: !!p.local, stale: !!p.stale } : null
+}
+function roomIcon(room) {
+  if (room.ai) {
+    const row = liveRowOf(room)
+    const node = el('span', { class: 'room-ico ai' }, logo(room.meta?.agent, room.meta?.label))
+    if (row && (row.state === 'attention' || row.state === 'working')) node.append(el('span', { class: `dot ${row.state}` }))
+    return node
+  }
+  const [icon, color] = ROOM_ICONS[room.icon] || ROOM_ICONS.info
+  return el('span', { class: 'room-ico', style: { '--b': `var(${color})` } }, svg(icon))
+}
+const firstLine = (s) => String(s || '').split('\n').map((l) => l.replace(/\*\*/g, '').trim()).find(Boolean) || ''
+function openUrl(url) {
+  if (!/^https?:\/\//i.test(url)) return
+  if (host) tell({ type: 'url', url })
+  else window.open(url, '_blank', 'noopener')
+}
+/** A little Markdown: **bold**, "- "/"• " items, "> " quotes, headings, links. Built as nodes, never as HTML. */
+function inline(text) {
+  const out = []
+  const re = /(\*\*[^*]+\*\*|https?:\/\/[^\s<>()"']+[^\s<>()"'.,;:!?)\]]|`[^`]+`)/g
+  let last = 0, m
+  while ((m = re.exec(text))) {
+    if (m.index > last) out.push(text.slice(last, m.index))
+    const t = m[0]
+    if (t.startsWith('**')) out.push(el('strong', {}, t.slice(2, -2)))
+    else if (t.startsWith('`')) out.push(el('code', {}, t.slice(1, -1)))
+    else out.push(el('a', { href: t, title: t, onclick: (e) => { e.preventDefault(); e.stopPropagation(); openUrl(t) } }, t.length > 60 ? `${t.slice(0, 57)}…` : t))
+    last = m.index + t.length
+  }
+  if (last < text.length) out.push(text.slice(last))
+  return out
+}
+function mdLite(text) {
+  const out = []
+  for (const raw of String(text || '').split('\n')) {
+    const line = raw.replace(/\s+$/, '')
+    if (!line.trim()) { out.push(el('div', { class: 'md-gap' })); continue }
+    let m
+    if ((m = /^#{1,4}\s+(.*)$/.exec(line)) || (m = /^\*\*([^*]+)\*\*$/.exec(line.trim()))) out.push(el('div', { class: 'md-h' }, inline(m[1])))
+    else if ((m = /^\s*>\s?(.*)$/.exec(line))) out.push(el('div', { class: 'md-q' }, inline(m[1])))
+    else if ((m = /^(\s*)[-•*]\s+(.*)$/.exec(line))) out.push(el('div', { class: `md-li${m[1].length >= 2 ? ' sub' : ''}` }, inline(m[2])))
+    else if ((m = /^\s*(\d+)[.)]\s+(.*)$/.exec(line))) out.push(el('div', { class: 'md-li num', 'data-n': m[1] }, inline(m[2])))
+    else out.push(el('div', { class: 'md-p' }, inline(line)))
+  }
+  while (out.length && out[out.length - 1].className === 'md-gap') out.pop()
+  return out
+}
+
+function openRoom(id) {
+  state.room = id
+  if (!state.notices.has(id)) void loadNotices(id)
+  markReadSoon(id)
+  render()
+}
+/** Opening a room (or a notice arriving while it is open and shown) marks it read. */
+function markReadSoon(id) {
+  const r = state.inbox.rooms.find((x) => x.id === id)
+  if (!r || !r.unread || state.hidden) return
+  state.inbox.unread = Math.max(0, state.inbox.unread - r.unread)
+  r.unread = 0
+  api('POST', '/api/inbox/read', { room: id }).catch(() => {})
+}
+
+function roomRow(r) {
+  const row = r.ai ? liveRowOf(r) : null
+  // an AI room: what it waits for (or its last notice), then its last reply; other rooms: title, first line
+  const preview = r.ai
+    ? [row?.state === 'attention' ? '' : r.last.title, firstLine(r.last.text)].filter(Boolean).join(' · ')
+    : [r.last.title, firstLine(r.last.text)].filter(Boolean).join(' · ')
+  return el('div', {
+    class: `room-row${r.unread ? ' fresh' : ''}`, role: 'button', tabindex: '0', title: r.title,
+    onclick: () => openRoom(r.id),
+    onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openRoom(r.id) } }
+  },
+  roomIcon(r),
+  el('div', { class: 'body' },
+    el('div', { class: 'title' }, r.title, r.ai && multi() && r.meta?.pc ? el('span', { class: 'pc' }, r.meta.pc) : null),
+    el('div', { class: 'meta' }, row?.state === 'attention' ? el('span', { class: 'att-txt' }, `${row.hint || '내 차례'} · `) : null, preview)),
+  el('div', { class: 'side' },
+    el('span', { class: 'when', title: clock(r.lastAt) }, ago(r.lastAt)),
+    r.unread ? el('span', { class: 'badge' }, r.unread > 99 ? '99+' : String(r.unread)) : null))
+}
+function renderRoomList() {
+  const ib = state.inbox
+  if (!ib.loaded) return [el('div', { class: 'note' }, '불러오는 중…')]
+  const out = []
+  if (ib.error) out.push(el('div', { class: 'note err' }, `알림을 불러오지 못했어요: ${ib.error}`))
+  const list = ib.rooms.filter((r) => !r.ai || state.pc === 'all' || r.meta?.pc === state.pc)
+  if (!list.length) {
+    out.push(el('div', { class: 'note' }, 'AI가 일을 끝내거나 승인을 기다리면, 또는 자동화가 글을 올리면 여기에 방이 생겨요.'))
+    return out
+  }
+  const mine = list.filter((r) => r.ai && liveRowOf(r)?.state === 'attention')
+  const rest = list.filter((r) => !mine.includes(r))
+  if (mine.length) out.push(el('section', { class: 'sec rooms' }, el('div', { class: 'sec-h' }, el('span', { class: 'dot attention' }), '내 차례', el('span', { class: 'count' }, String(mine.length))), ...mine.map(roomRow)))
+  if (rest.length) out.push(el('section', { class: 'sec rooms' }, el('div', { class: 'sec-h' }, svg('bell', 'kind-ico'), mine.length ? '최신순' : '알림', el('span', { class: 'count' }, String(rest.length))), ...rest.map(roomRow)))
+  return out
+}
+
+/** One notice as a chat line: a card for summaries and reports, a centred line for AI state changes. */
+function noticeNode(n, ai) {
+  if (ai) {
+    return el('div', { class: `sys-line ${n.kind}`, title: n.text ? firstLine(n.text) : '' }, el('span', {}, `${n.title} · ${hhmm(n.at)}`))
+  }
+  return el('div', { class: `card-msg${n.kind === 'fail' ? ' fail' : ''}` },
+    n.title ? el('div', { class: 'cm-title' }, inline(n.title)) : null,
+    n.text ? el('div', { class: 'cm-body' }, mdLite(n.text)) : null,
+    el('div', { class: 'cm-when' }, hhmm(n.at)))
+}
+function withDays(items) {
+  const out = []
+  let day = ''
+  for (const it of items) {
+    const d = it.at ? new Date(it.at).toDateString() : day
+    if (it.at && d !== day) { day = d; out.push(el('div', { class: 'day-sep' }, el('span', {}, dayLabel(it.at)))) }
+    out.push(it.node)
+  }
+  return out
+}
+function renderRoom(id) {
+  const r = state.inbox.rooms.find((x) => x.id === id)
+  const n = state.notices.get(id)
+  const notices = n?.list || []
+  const title = r?.title || notices[notices.length - 1]?.roomTitle || id
+  const ai = r ? r.ai : id.startsWith('ai:')
+  const row = ai ? liveRowOf(r || { meta: notices.find((x) => x.meta)?.meta }) : null
+  const leaveKey = `leave:${id}`
+  const goKey = row ? `go:${row.pc}|${row.key}` : ''
+  const canGo = row && row.local && !row.auto
+  const goNow = () => act(goKey, () => go('row', { pc: row.pc, key: row.key }, row.orca ? orcaPid() : row.hostPid || 0))
+  const sub = ai ? [row ? STATES.find((s) => s.id === row.state)?.label : '세션 목록에 없음', row?.sourceLabel || r?.meta?.source, multi() ? r?.meta?.pc : ''].filter(Boolean).join(' · ') : `알림 ${r?.count ?? notices.length}개`
+  const head = el('div', { class: 'room-h' },
+    el('button', { class: 'icon-btn sm', title: '방 목록으로', 'aria-label': '방 목록으로', onclick: () => { state.room = null; render() } }, svg('back')),
+    r ? roomIcon(r) : null,
+    el('div', { class: 'body' }, el('div', { class: 'title' }, title), el('div', { class: 'meta' }, sub)),
+    canGo ? el('button', { class: 'go-btn sm', title: row.orca ? 'Orca에서 이 세션으로 이동' : '원래 앱에서 열기', 'aria-label': '원래 앱에서 열기', onclick: goNow, disabled: state.busy.has(goKey) }, svg('go')) : null,
+    el('button', {
+      class: `icon-btn sm${state.leaving === id ? ' warn' : ''}`, title: state.leaving === id ? '한 번 더 누르면 나가요 (기록은 남아요)' : '나가기 (목록에서 빼기, 기록은 남아요)', 'aria-label': '나가기', disabled: state.busy.has(leaveKey),
+      onclick: () => {
+        if (state.leaving !== id) { state.leaving = id; render(); setTimeout(() => { if (state.leaving === id) { state.leaving = ''; render() } }, 4000); return }
+        state.leaving = ''
+        act(leaveKey, async () => { const res = await api('POST', '/api/inbox/leave', { room: id }); state.room = null; await loadInbox(); return res })
+      }
+    }, svg('leave')))
+
+  // the timeline: notices, and for an AI room the session's latest messages
+  let items = notices.map((x) => ({ at: x.at, node: noticeNode(x, ai) }))
+  let footer = null
+  if (ai && row && row.local) {
+    const c = state.convo.get(row.key)
+    if (!c) { state.convo.set(row.key, { entries: null, error: '' }); void loadConvo(row.key) }
+    const entries = c?.entries || []
+    const bubbles = entries.map((m) => ({ at: m.at || 0, node: el('div', { class: `bubble ${m.role}` }, m.text) }))
+    if (bubbles.length && bubbles.every((b) => b.at)) items = [...items, ...bubbles].sort((x, y) => x.at - y.at)
+    else if (bubbles.length) {
+      // no times on the messages (Orca): earlier notices, the conversation, then the latest notice
+      const lastN = items.length ? items[items.length - 1] : null
+      items = [...items.slice(0, -1), ...bubbles.map((b) => ({ at: 0, node: b.node })), ...(lastN ? [lastN] : [])]
+    }
+    if (c?.error) items.push({ at: 0, node: el('div', { class: 'chat-empty' }, `대화를 읽지 못했어요: ${c.error}`) })
+    if (row.orca) footer = roomInput(row)
+    else if (!row.auto) footer = el('div', { class: 'room-foot note-foot' }, 'Orca 밖 세션이라 메시지는 그 앱에서 보내야 해요.', canGo ? el('button', { class: 'btn primary', onclick: goNow, disabled: state.busy.has(goKey) }, '원래 앱으로 열기') : null)
+  } else if (ai && !row) {
+    footer = el('div', { class: 'room-foot note-foot' }, '이 세션은 지금 현황판 목록에 없어요 (닫힌 지 오래됐거나 다른 PC 세션).')
+  } else if (ai && row && !row.local) {
+    footer = el('div', { class: 'room-foot note-foot' }, `${row.pc}의 세션이라 그 PC에서 열 수 있어요.`)
+  }
+  const list = el('div', { class: 'room-list', 'data-scroll': `room:${id}`, 'data-stick': '1' },
+    n?.list === null || !n ? el('div', { class: 'chat-empty' }, '불러오는 중…') : null,
+    n?.error ? el('div', { class: 'note err' }, n.error) : null,
+    ...withDays(items))
+  if (r?.unread && !state.hidden) markReadSoon(id)
+  return [el('div', { class: 'room' }, head, list, footer)]
+}
+/** The input at the bottom of an Orca session's room (the same sending as 작업's expanded row). */
+function roomInput(a) {
+  const k = `send:${a.key}`
+  const send = (now) => {
+    const text = (state.drafts[a.key] || '').trim()
+    if (!text) return
+    act(k, async () => {
+      const r = await api('POST', '/api/send', { pc: a.pc, key: a.key, text, now })
+      if (r.ok) { const cur = (state.drafts[a.key] || '').trimStart(); state.drafts[a.key] = cur.startsWith(text) ? cur.slice(text.length).trimStart() : cur; setTimeout(() => loadConvo(a.key), 800) }
+      return r
+    })
+  }
+  const box = el('textarea', {
+    class: 'chat-input', rows: '1', placeholder: a.orca.kind === 'chat' ? '메시지 (Enter 보내기, Shift+Enter 줄바꿈)' : '터미널에 입력해 보내기 (Enter)', 'data-input': a.key,
+    oninput: (e) => { state.drafts[a.key] = e.target.value },
+    onkeydown: (e) => { if (e.key !== 'Escape') e.stopPropagation(); if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(false) } }
+  })
+  box.value = state.drafts[a.key] || ''
+  return el('div', { class: 'room-foot' }, box,
+    el('div', { class: 'chat-btns' },
+      el('button', { class: 'btn primary', disabled: state.busy.has(k), title: '지금 하는 일이 끝나면 읽어요', onclick: () => send(false) }, '보내기'),
+      a.state === 'working' ? el('button', { class: 'btn', disabled: state.busy.has(k), title: '지금 하는 일에 바로 반영돼요', onclick: () => send(true) }, '끼어들기') : null))
+}
+function renderInbox() {
+  if (state.room) return renderRoom(state.room)
+  return renderRoomList()
 }
 
 // ---------- 앱 ----------
@@ -622,6 +910,25 @@ function clarifySection(hub) {
     el('div', { class: 'lv-bar', role: 'radiogroup', 'aria-label': '의도 확인 단계' },
       ...levels.map((l) => el('button', { class: `lv${l.level === cur ? ' on' : ''}`, role: 'radio', 'aria-checked': String(l.level === cur), 'aria-label': `${l.level}단계: ${l.name}`, disabled: busy, title: l.name, onclick: () => pick(l.level) }, String(l.level)))))
 }
+/** The pop-ups the taskbar app draws (only shown there): how long, kept under the pointer, which screen, place. */
+function toastSection(t) {
+  const set = (next) => { state.toast = { ...state.toast, ...next }; tell({ type: 'toast-set', ...next }); render() }
+  const secs = el('input', {
+    type: 'number', value: String(t.seconds), min: '1', max: '10', step: '1', 'data-setting': 'toast.seconds',
+    onkeydown: (e) => { if (e.key === 'Enter') e.target.blur() },
+    onchange: (e) => {
+      const n = Number(e.target.value)
+      if (!Number.isInteger(n) || n < 1 || n > 10) { toast('표시 시간: 1~10 사이의 정수로 넣어 주세요', false); e.target.value = String(t.seconds); return }
+      if (n !== t.seconds) set({ seconds: n })
+    }
+  })
+  return setSec('팝업',
+    setRow('표시 시간', el('span', { class: 'num' }, secs, el('span', { class: 'unit' }, '초')), '사이드바가 떠 있을 때는 팝업 없이 사이드바에만 보여요'),
+    setRow('마우스 올리면 유지', toggle(t.hold, (on) => set({ hold: on })), '올려 둔 동안은 사라지지 않아요'),
+    setRow('띄울 화면', el('select', { onchange: (e) => set({ screen: Number(e.target.value) }) },
+      ...(t.options || []).map((o) => el('option', { value: String(o.value), selected: o.value === t.screen }, o.label)))),
+    setRow('위치', el('button', { class: 'btn', onclick: () => { tell({ type: 'toast-reset' }); toast('팝업 위치를 오른쪽 아래로 돌렸어요') } }, '위치 처음대로'), '팝업을 끌어 옮기면 그 자리를 기억해요'))
+}
 function renderSettings() {
   const out = []
   const st = state.settings
@@ -637,7 +944,8 @@ function renderSettings() {
     if (rules.length) out.push(setSec('AI 규칙', ...rules.map((s) => setRow(s.label, hubControl(s, hub), s.help, sourceTag(hub.source[s.key])))))
   }
   const box = (key, text) => setRow(text, toggle(state.prefs[key], (on) => savePrefs({ [key]: on })))
-  out.push(setSec('알림', box('notifyAttention', '승인·답을 기다릴 때'), box('notifyDone', '작업을 끝냈을 때'), box('notifyOtherPcs', '다른 PC 것도 (몇 분 늦게)')))
+  out.push(setSec('알림 (팝업과 알림 방 기록)', box('notifyAttention', '승인·답을 기다릴 때'), box('notifyDone', '작업을 끝냈을 때'), box('notifyOtherPcs', '다른 PC 것도 (몇 분 늦게)')))
+  if (state.toast) out.push(toastSection(state.toast))
   out.push(setSec('보기', box('showAuto', '자동 실행(봇·위키 정리 등) 보이기'),
     state.screens ? setRow('현황판 띄울 화면', el('select', { onchange: (e) => { state.screens.current = e.target.value; tell({ type: 'screen', value: e.target.value }); render() } },
       ...state.screens.options.map((o) => el('option', { value: o.value, selected: o.value === state.screens.current }, o.label)))) : null))
@@ -657,34 +965,99 @@ function render() {
   renderHeader()
   paintRefresh()
   renderStrip()
-  main.dataset.tab = state.tab
-  const parts = []
-  if (state.tab === 'settings') parts.push(...renderSettings())   // does not need the board's data
-  else {
+  document.body.classList.toggle('pinned', state.pinned)
+  // the pinned window shows 알림 above 작업 unless another tab was opened over them
+  const view = state.pinned ? state.pinView || 'split' : state.tab
+  main.dataset.tab = view
+  const body = (tab) => {
+    if (tab === 'settings') return renderSettings()   // does not need the board's data
+    if (tab === 'inbox') return renderInbox()          // has its own data
+    const parts = []
     if (state.error) parts.push(el('div', { class: 'note err' }, state.data ? `최근 갱신에 실패했어요 (이전 값을 보여 줘요): ${state.error}` : `불러오지 못했어요: ${state.error}`))
     if (!state.data) { if (!state.error) parts.push(el('div', { class: 'note' }, '불러오는 중…')) }
-    else parts.push(...(state.tab === 'work' ? renderWork() : state.tab === 'apps' ? renderApps() : state.tab === 'auto' ? renderAuto() : renderUsage()))
+    else parts.push(...(tab === 'work' ? renderWork() : tab === 'apps' ? renderApps() : tab === 'auto' ? renderAuto() : renderUsage()))
+    return parts
   }
-  const y = main.scrollTop
+  // keep each scrolled box where it was (a chat-like list stays at its end when it was there)
+  const scrolls = {}
+  for (const c of document.querySelectorAll('[data-scroll]')) scrolls[c.dataset.scroll] = c.dataset.stick && c.scrollHeight - c.scrollTop - c.clientHeight < 8 ? 'end' : c.scrollTop
   const act = document.activeElement
   const focusKey = act?.dataset?.input, sel = focusKey ? [act.selectionStart, act.selectionEnd] : null
   const chatScroll = {}
   for (const c of main.querySelectorAll('.chat-list')) chatScroll[c.dataset.chat] = c.scrollHeight - c.scrollTop - c.clientHeight < 8 ? 'end' : c.scrollTop
-  main.replaceChildren(...parts)
-  main.scrollTop = y
+  const roomOpen = (state.tab === 'inbox' || view === 'split') && !!state.room
+  main.classList.toggle('split', view === 'split')
+  main.classList.toggle('fill', view === 'inbox' && roomOpen)
+  if (view === 'split') {
+    main.style.setProperty('--split', `${Math.round((state.prefs.pinSplit || 0.55) * 1000) / 10}%`)
+    const w = agentRows()
+    const att = w.filter((a) => a.state === 'attention').length, work = w.filter((a) => a.state === 'working').length
+    main.removeAttribute('data-scroll')
+    main.replaceChildren(
+      el('div', { class: `pane top${roomOpen ? ' fill' : ''}`, 'data-scroll': roomOpen ? null : 'pane:inbox' },
+        roomOpen ? null : el('div', { class: 'pane-h inbox' }, svg('bell'), '알림', state.inbox.unread ? el('span', { class: 'badge' }, String(state.inbox.unread)) : null),
+        ...body('inbox')),
+      el('div', { class: 'divider', role: 'separator', 'aria-orientation': 'horizontal', title: '끌어서 위아래 크기 바꾸기', onpointerdown: startSplitDrag }),
+      el('div', { class: 'pane bottom', 'data-scroll': 'pane:work' },
+        el('div', { class: 'pane-h work' }, svg('pulse'), '작업', att ? el('span', { class: 'pill attention' }, `내 차례 ${att}`) : null, work ? el('span', { class: 'pill working' }, `작업 중 ${work}`) : null),
+        ...body('work')))
+  } else {
+    if (view === 'inbox' && roomOpen) main.removeAttribute('data-scroll')
+    else main.dataset.scroll = `main:${view}`
+    main.replaceChildren(...body(view))
+  }
+  for (const c of document.querySelectorAll('[data-scroll]')) {
+    const k = scrolls[c.dataset.scroll]
+    if (!c.dataset.scroll) continue
+    c.scrollTop = k === undefined ? (c.dataset.stick ? c.scrollHeight : 0) : k === 'end' ? c.scrollHeight : k
+  }
   for (const c of main.querySelectorAll('.chat-list')) { const k = chatScroll[c.dataset.chat]; c.scrollTop = k === undefined || k === 'end' ? c.scrollHeight : k }
   if (focusKey) { const t = [...main.querySelectorAll('textarea[data-input]')].find((x) => x.dataset.input === focusKey); if (t) { t.focus(); t.setSelectionRange(sel[0], sel[1]) } }
+}
+/** The bar between 알림 and 작업 in the pinned window: drag to share the height; kept in the board's prefs. */
+function startSplitDrag(e) {
+  e.preventDefault()
+  const bar = e.currentTarget
+  bar.setPointerCapture(e.pointerId)
+  const box = main.getBoundingClientRect()
+  let ratio = state.prefs.pinSplit || 0.55
+  const move = (ev) => {
+    ratio = Math.min(0.85, Math.max(0.15, (ev.clientY - box.top) / box.height))
+    main.style.setProperty('--split', `${Math.round(ratio * 1000) / 10}%`)
+  }
+  const up = () => {
+    bar.removeEventListener('pointermove', move)
+    bar.removeEventListener('pointerup', up)
+    bar.removeEventListener('pointercancel', up)
+    void savePrefs({ pinSplit: Math.round(ratio * 100) / 100 })
+  }
+  bar.addEventListener('pointermove', move)
+  bar.addEventListener('pointerup', up)
+  bar.addEventListener('pointercancel', up)
 }
 
 $('refresh').addEventListener('click', () => sync(true))
 $('close').replaceChildren(svg('close'))
 $('close').hidden = !host
 $('close').addEventListener('click', () => tell({ type: 'hide' }))
+$('pin').addEventListener('click', () => tell({ type: 'pin', on: !state.pinned }))
+$('back').addEventListener('click', () => { state.pinView = null; render() })
+// the pinned window has no title bar: its header moves it (buttons and fields keep their clicks)
+document.querySelector('.top').addEventListener('pointerdown', (e) => {
+  if (!state.pinned || e.button !== 0 || e.target.closest('button, select, input, textarea, a')) return
+  e.preventDefault()
+  tell({ type: 'drag' })
+})
 $('strip').addEventListener('click', () => { state.tab = 'usage'; void savePrefs({ tab: 'usage' }) })
 document.addEventListener('compositionstart', () => { state.composing = true })
 document.addEventListener('compositionend', () => { state.composing = false; if (state.renderLater) setTimeout(render, 0) })
 document.addEventListener('focusout', (e) => { if ((e.target?.tagName === 'SELECT' || e.target?.dataset?.setting) && state.renderLater) setTimeout(render, 0) })
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') tell({ type: 'hide' }) })
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return
+  if (state.room && (state.pinned ? !state.pinView : state.tab === 'inbox')) { state.room = null; render(); return }   // out of a room first
+  if (state.pinned) { if (state.pinView) { state.pinView = null; render() }; return }   // the pinned window stays
+  tell({ type: 'hide' })
+})
 host?.addEventListener('message', (e) => {
   if (e.data === 'shown') {
     state.hidden = false
@@ -696,8 +1069,21 @@ host?.addEventListener('message', (e) => {
   }
   else if (e.data === 'hidden') state.hidden = true
   else if (e.data && e.data.type === 'screens') state.screens = { current: e.data.current, options: e.data.options || [] }
+  else if (e.data && e.data.type === 'toast') { state.toast = { seconds: e.data.seconds, hold: !!e.data.hold, screen: e.data.screen, options: e.data.options || [] }; if (state.tab === 'settings' || state.pinView === 'settings') render() }
+  else if (e.data && e.data.type === 'mode') { state.pinned = !!e.data.pinned; if (!state.pinned) state.pinView = null; render() }
+  else if (e.data && e.data.type === 'open') {
+    // a pop-up was clicked: show its room (or the room list for a summary of several)
+    if (state.pinned) state.pinView = null
+    else { state.tab = 'inbox'; void savePrefs({ tab: 'inbox' }) }
+    state.room = e.data.room || null
+    if (state.room) { if (!state.notices.has(state.room)) void loadNotices(state.room) }
+    render()
+    void loadInbox().then(render)
+  }
 })
 tell({ type: 'screens?' })
+tell({ type: 'mode?' })
+tell({ type: 'toast?' })
 setInterval(() => { if (!state.hidden && document.visibilityState === 'visible') void sync() }, 5000)
 setInterval(() => { if (!state.loading) render() }, 30_000)
 render()

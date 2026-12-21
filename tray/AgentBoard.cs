@@ -4,9 +4,15 @@
 //   clicking anywhere else, Esc, or the button again closes it (the window goes back to the taskbar).
 // - Both carry the state: amber with a number when agents wait for you, blue with a number while
 //   agents work, grey when all rest, red "!" when the local server does not answer.
-// - Notifications (an agent waits for you, an agent finished) come from the server's /api/tray.
+// - Notifications (an agent waits for you, an agent finished, a notice in the 알림 tab) come from the server's
+//   /api/tray; clicking one opens its room. A red number on the icons counts the unread notices.
+// - "옆에 고정" (the page's pin, or the tray menu): the board becomes a tall window that stays on top of
+//   the others, moved by its header and sized by its edges, and does not close when clicked outside. Its
+//   place is remembered, and a board left pinned comes back pinned at the next start. While it is shown,
+//   no pop-ups appear (it shows them itself); minimised, they do.
 // - The board itself is server.mjs's page (http://127.0.0.1:<port>/) in a WebView2. The page asks this
-//   host to bring a window forward ({type:"focus",pid}) or to close ({type:"hide"}).
+//   host to bring a window forward ({type:"focus",pid}), to close ({type:"hide"}), to pin ({type:"pin",on}),
+//   to be moved ({type:"drag"}) or to open a link in the browser ({type:"url",url}).
 // - Starts the server when it does not answer. Size is kept in %LOCALAPPDATA%\AgentBoard\window.json.
 //
 // Written for the C# 5 compiler that ships with Windows (csc.exe of .NET Framework); see build.ps1.
@@ -130,6 +136,10 @@ namespace AgentBoard
         readonly System.Windows.Forms.Timer retake = new System.Windows.Forms.Timer { Interval = 2000 };
         Point lastAnchor;
         bool lastFromTray = true;
+        bool pinned;                       // "옆에 고정": a tall window on top, not closed by clicks outside
+        Rectangle pinBounds = Rectangle.Empty;
+        string balloonRoom = "";           // the room of the last pop-up, opened when it is clicked
+        ToolStripMenuItem pinItem;
         // clicks anywhere while the board is open (a low-level mouse hook): a click outside closes it, whether
         // or not it still has focus; moving the mouse does not
         IntPtr mouseHook = IntPtr.Zero;
@@ -149,6 +159,7 @@ namespace AgentBoard
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             logicalSize = LoadSize();
             screenPref = LoadScreenPref();
+            LoadPin();
             WindowState = FormWindowState.Minimized;   // lives in the taskbar from the start
             web.Dock = DockStyle.Fill;
             web.DefaultBackgroundColor = BackColor;
@@ -158,9 +169,16 @@ namespace AgentBoard
             tray.Text = "에이전트 현황";
             tray.Visible = true;
             tray.MouseClick += OnTrayClick;
-            tray.BalloonTipClicked += delegate { ShowBoard(TrayAnchor(), true); };
+            tray.BalloonTipClicked += delegate
+            {
+                ShowBoard(TrayAnchor(), true);
+                if (webReady) { try { web.CoreWebView2.PostWebMessageAsJson(json.Serialize(new Dictionary<string, object> { { "type", "open" }, { "room", balloonRoom } })); } catch { } }
+            };
             var menu = new ContextMenuStrip();
             menu.Items.Add("열기", null, delegate { ShowBoard(TrayAnchor(), true); });
+            pinItem = new ToolStripMenuItem("옆에 고정", null, delegate { SetPinned(!pinned); });
+            menu.Items.Add(pinItem);
+            menu.Opening += delegate { pinItem.Checked = pinned; };
             menu.Items.Add("새로 고침", null, delegate { if (webReady) web.CoreWebView2.Reload(); Poll(); });
             var screenMenu = new ToolStripMenuItem("현황판 띄울 화면");
             screenMenu.DropDownItems.Add("-");   // filled when opened: monitors can change
@@ -185,7 +203,7 @@ namespace AgentBoard
             poll.Tick += delegate { Poll(); };
             Deactivate += delegate
             {
-                if (Native.IsIconic(Handle)) return;
+                if (pinned || Native.IsIconic(Handle)) return;   // the pinned window stays where it is
                 // The person clicked somewhere else just now, or switched with Alt / Win: close, as asked.
                 // Focus taken without that (an app popping up, Orca showing a pane after a jump) is not: keep the
                 // board open and take focus back. The click hook tells clicks from mere mouse moves; without it,
@@ -201,7 +219,7 @@ namespace AgentBoard
             retake.Tick += delegate
             {
                 retake.Stop();
-                if (Native.IsIconic(Handle) || Native.GetForegroundWindow() == Handle) return;
+                if (pinned || Native.IsIconic(Handle) || Native.GetForegroundWindow() == Handle) return;
                 retookAt = DateTime.Now;
                 PutOnTop();
             };
@@ -230,15 +248,24 @@ namespace AgentBoard
 
         async void OnLoad(object sender, EventArgs e)
         {
-            float scale = DpiScale;
-            Padding = new Padding((int)(6 * scale), (int)(6 * scale), (int)(6 * scale), 0);   // edges to resize by
+            SetEdges();
             Native.RoundCorners(Handle);
             InitTaskbar();
             EnsureServer(false);
             poll.Start();
             Poll();
             try { await InitWeb(); } catch (Exception ex) { tray.ShowBalloonTip(8000, "에이전트 현황", "화면을 띄우지 못했어요 (WebView2): " + ex.Message, ToolTipIcon.Error); }
-            if (openAtStart) ShowBoard(TrayAnchor(), true);
+            // left pinned last time: back in its place (at logon without taking the keyboard from anyone)
+            if (pinned) ShowPinned(openAtStart);
+            else if (openAtStart) ShowBoard(TrayAnchor(), true);
+        }
+
+        /// Edges to resize by: the pop-up stands on the taskbar (no bottom edge); the pinned window has all four.
+        void SetEdges()
+        {
+            float scale = DpiScale;
+            int e = (int)(6 * scale);
+            Padding = new Padding(e, e, e, pinned ? e : 0);
         }
 
         float DpiScale { get { return Native.DpiOf(Handle) / 96f; } }
@@ -258,7 +285,7 @@ namespace AgentBoard
             web.CoreWebView2.NavigationCompleted += delegate(object o, CoreWebView2NavigationCompletedEventArgs a)
             {
                 if (!a.IsSuccess) { var t = new System.Windows.Forms.Timer { Interval = 2500 }; t.Tick += delegate { t.Dispose(); Navigate(); }; t.Start(); }
-                else SendScreens();
+                else { SendScreens(); SendMode(); SendToast(); }
             };
             webReady = true;
             Navigate();
@@ -289,8 +316,105 @@ namespace AgentBoard
                 else if ("focus".Equals(type)) { object pid; RaiseBehind(d.TryGetValue("pid", out pid) ? Convert.ToInt32(pid) : 0); }
                 else if ("screen".Equals(type)) { object v; if (d.TryGetValue("value", out v)) SetScreenPref(Convert.ToInt32(v)); }
                 else if ("screens?".Equals(type)) SendScreens();
+                else if ("mode?".Equals(type)) SendMode();
+                else if ("toast?".Equals(type)) SendToast();
+                else if ("toast-set".Equals(type)) SetToast(d);
+                else if ("toast-reset".Equals(type)) ResetToastPlace();
+                else if ("pin".Equals(type)) { object on; SetPinned(d.TryGetValue("on", out on) && Convert.ToBoolean(on)); }
+                else if ("drag".Equals(type) && pinned && !Native.IsIconic(Handle))
+                {
+                    // the header was pressed: move the window as its title bar would
+                    Native.ReleaseCapture();
+                    Native.SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero);   // WM_NCLBUTTONDOWN, HTCAPTION
+                }
+                else if ("url".Equals(type)) { object u; if (d.TryGetValue("url", out u)) OpenUrl(Convert.ToString(u)); }
             }
             catch { }
+        }
+
+        /// A link from a notice, in the default browser (web addresses only). The pop-up gets out of the way;
+        /// the pinned window stays.
+        void OpenUrl(string url)
+        {
+            Uri uri;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)) return;
+            try
+            {
+                Native.AllowSetForegroundWindow(-1);
+                using (Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true })) { }
+                Program.Log("url: opened " + uri.Host);
+            }
+            catch (Exception ex) { Program.Log("url: " + ex.Message); return; }
+            if (!pinned) HideBoard();
+        }
+
+        void SendMode()
+        {
+            if (!webReady) return;
+            try { web.CoreWebView2.PostWebMessageAsJson(json.Serialize(new Dictionary<string, object> { { "type", "mode" }, { "pinned", pinned } })); } catch { }
+        }
+
+        // ---------- the pinned window ----------
+        void SetPinned(bool on)
+        {
+            if (pinned == on) { SendMode(); return; }
+            pinned = on;
+            Program.Log(on ? "pin" : "unpin");
+            if (on)
+            {
+                HookClicks(false);
+                retake.Stop();
+                if (pinBounds.IsEmpty || !OnSomeScreen(pinBounds)) pinBounds = DefaultPinBounds();
+                ShowPinned(true);
+            }
+            else
+            {
+                SetEdges();
+                // back to the pop-up above the taskbar, open
+                bool fromTray = lastAnchor.IsEmpty || lastFromTray;
+                var r = Placement(lastAnchor.IsEmpty ? TrayAnchor() : lastAnchor, fromTray);
+                if (Native.IsIconic(Handle)) { RestoreTo(r); Native.ShowWindow(Handle, 9); KeepAt(r); }
+                else Bounds = r;
+                PutOnTop();
+                if (webReady) { try { web.CoreWebView2.PostWebMessageAsString("shown"); } catch { } }
+            }
+            SaveWindowFile();
+            SendMode();
+        }
+
+        /// Shows the pinned window in its place, above every other window.
+        void ShowPinned(bool activate)
+        {
+            SetEdges();
+            if (pinBounds.IsEmpty || !OnSomeScreen(pinBounds)) pinBounds = DefaultPinBounds();
+            if (Native.IsIconic(Handle)) { RestoreTo(pinBounds); Native.ShowWindow(Handle, activate ? 9 : 4); KeepAt(pinBounds); }   // SW_RESTORE / SW_SHOWNOACTIVATE
+            else Bounds = pinBounds;
+            TopMost = true;
+            uint flags = 0x0001u | 0x0002u | 0x0040u | (activate ? 0u : 0x0010u);   // NOSIZE | NOMOVE | SHOWWINDOW (| NOACTIVATE)
+            Native.SetWindowPos(Handle, (IntPtr)(-1), 0, 0, 0, 0, flags);         // HWND_TOPMOST
+            if (activate) { Native.ForceForeground(Handle); Activate(); }
+            if (webReady) { try { web.CoreWebView2.PostWebMessageAsString("shown"); } catch { } }
+        }
+
+        /// First pinning: a tall window along the right edge of the screen the pointer is on.
+        Rectangle DefaultPinBounds()
+        {
+            var sc = Screen.FromPoint(Cursor.Position);
+            Rectangle wa = sc.WorkingArea;
+            float s = Native.DpiOfPoint(new Point(wa.Left + wa.Width / 2, wa.Top + wa.Height / 2)) / 96f;
+            int gap = (int)(10 * s);
+            int w = Math.Min((int)(380 * s), wa.Width - 2 * gap);
+            return new Rectangle(wa.Right - w - gap, wa.Top + gap, w, wa.Height - 2 * gap);
+        }
+
+        static bool OnSomeScreen(Rectangle r)
+        {
+            foreach (var sc in Screen.AllScreens)
+            {
+                var i = Rectangle.Intersect(sc.WorkingArea, r);
+                if (i.Width >= 120 && i.Height >= 80) return true;
+            }
+            return false;
         }
 
         /// A jump: the target window comes up right behind the board, which stays open and keeps focus;
@@ -321,7 +445,8 @@ namespace AgentBoard
                 catch (Exception ex) { Program.Log("jump: cannot raise: " + ex.Message); }
             }
             else Program.Log("jump: nothing to raise (an app is being opened, or the server could not go there)");
-            if (Native.IsIconic(Handle)) { holdUntil = DateTime.MinValue; return; }
+            // the pinned window stays on top by itself and leaves the focus to the window it went to
+            if (pinned || Native.IsIconic(Handle)) { holdUntil = DateTime.MinValue; return; }
             PutOnTop();   // above the target, and focused again if the target took focus (Orca does when asked to show a pane)
             holdUntil = DateTime.Now.AddMilliseconds(1500);   // the target may still take focus a moment later
         }
@@ -331,6 +456,12 @@ namespace AgentBoard
         {
             if (e.Button != MouseButtons.Left) return;
             Program.Log("tray icon: click");
+            if (pinned)
+            {
+                // the pinned window: down to the taskbar when it is in front, otherwise up
+                if (Native.IsIconic(Handle) || Native.GetForegroundWindow() != Handle) ShowPinned(true); else HideBoard();
+                return;
+            }
             // A click on the icon first takes focus from an open board (which then hides): that click means "close".
             if ((DateTime.Now - hiddenAt).TotalMilliseconds < 400) return;
             if (!Native.IsIconic(Handle)) HideBoard();
@@ -371,7 +502,7 @@ namespace AgentBoard
             SaveWindowFile();
             Program.Log("screen: " + (screenPref == 0 ? "button" : screenPref.ToString()));
             // move the open board there now, measured from the button it was opened from
-            if (!Native.IsIconic(Handle)) { bool fromTray = lastAnchor.IsEmpty || lastFromTray; Bounds = Placement(lastAnchor.IsEmpty ? TrayAnchor() : lastAnchor, fromTray); PutOnTop(); }
+            if (!pinned && !Native.IsIconic(Handle)) { bool fromTray = lastAnchor.IsEmpty || lastFromTray; Bounds = Placement(lastAnchor.IsEmpty ? TrayAnchor() : lastAnchor, fromTray); PutOnTop(); }
             SendScreens();
         }
 
@@ -417,6 +548,7 @@ namespace AgentBoard
 
         void ShowBoard(Point anchor, bool fromTray)
         {
+            if (pinned) { ShowPinned(true); return; }
             lastAnchor = anchor;
             lastFromTray = fromTray;
             var r = Placement(anchor, fromTray);
@@ -512,6 +644,7 @@ namespace AgentBoard
         /// Above every other window, focused (the board closes when it loses focus, so it must have it).
         void PutOnTop()
         {
+            if (pinned) { ShowPinned(true); return; }
             HookClicks(true);
             TopMost = true;
             Native.SetWindowPos(Handle, (IntPtr)(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040);   // HWND_TOPMOST, NOSIZE | NOMOVE | SHOWWINDOW
@@ -527,6 +660,7 @@ namespace AgentBoard
             HookClicks(false);
             retake.Stop();
             if (webReady) { try { web.CoreWebView2.PostWebMessageAsString("hidden"); } catch { } }
+            if (pinned) { pinBounds = Bounds; SaveWindowFile(); }   // stays pinned: comes back in this place
             TopMost = false;
             Native.SetWindowPos(Handle, (IntPtr)(-2), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);   // HWND_NOTOPMOST
             WindowState = FormWindowState.Minimized;
@@ -536,6 +670,7 @@ namespace AgentBoard
         {
             if (m.Msg == Program.ShowMessage)
             {
+                if (pinned) { if (Native.IsIconic(Handle) || Native.GetForegroundWindow() != Handle) ShowPinned(true); else HideBoard(); return; }
                 if (!Native.IsIconic(Handle)) HideBoard(); else ShowBoard(Cursor.Position, false);
                 return;
             }
@@ -544,6 +679,15 @@ namespace AgentBoard
             {
                 int cmd = m.WParam.ToInt32() & 0xFFF0;
                 if (cmd == SC_RESTORE) Program.Log("taskbar button: restore" + (Native.IsIconic(Handle) ? "" : " (already open)"));
+                if (cmd == SC_RESTORE && Native.IsIconic(Handle) && pinned)
+                {
+                    // the taskbar button brings the pinned window back to its place
+                    RestoreTo(pinBounds);
+                    base.WndProc(ref m);
+                    KeepAt(pinBounds);
+                    ShowPinned(true);
+                    return;
+                }
                 if (cmd == SC_RESTORE && Native.IsIconic(Handle))
                 {
                     // The taskbar button: a click right after the board hid itself (it lost focus to that click) means "close".
@@ -562,6 +706,7 @@ namespace AgentBoard
                 if (cmd == SC_MINIMIZE)
                 {
                     hiddenAt = DateTime.Now;
+                    if (pinned && !Native.IsIconic(Handle)) { pinBounds = Bounds; SaveWindowFile(); }
                     TopMost = false;
                     HookClicks(false);
                     retake.Stop();
@@ -581,9 +726,13 @@ namespace AgentBoard
         {
             int e = Math.Max(4, Padding.Left);
             bool left = p.X < e, right = p.X >= ClientSize.Width - e, top = p.Y < e;
+            bool bottom = pinned && p.Y >= ClientSize.Height - e;   // the pop-up stands on the taskbar: no bottom edge
             if (top && left) return 13;      // HTTOPLEFT
             if (top && right) return 14;     // HTTOPRIGHT
+            if (bottom && left) return 16;   // HTBOTTOMLEFT
+            if (bottom && right) return 17;  // HTBOTTOMRIGHT
             if (top) return 12;              // HTTOP
+            if (bottom) return 15;           // HTBOTTOM
             if (left) return 10;             // HTLEFT
             if (right) return 11;            // HTRIGHT
             return HTCLIENT;
@@ -618,12 +767,41 @@ namespace AgentBoard
 
         void SaveWindowFile()
         {
-            try { File.WriteAllText(Path.Combine(Config.Dir, "window.json"), "{\"width\":" + logicalSize.Width + ",\"height\":" + logicalSize.Height + ",\"screen\":" + screenPref + "}"); } catch { }
+            var d = new Dictionary<string, object> { { "width", logicalSize.Width }, { "height", logicalSize.Height }, { "screen", screenPref }, { "pinned", pinned } };
+            if (!pinBounds.IsEmpty) d["pin"] = new Dictionary<string, object> { { "x", pinBounds.X }, { "y", pinBounds.Y }, { "w", pinBounds.Width }, { "h", pinBounds.Height } };
+            d["toast"] = new Dictionary<string, object> { { "seconds", toastSeconds }, { "hold", toastHold }, { "screen", toastScreen }, { "corner", toastCorner }, { "dx", toastDx }, { "dy", toastDy } };
+            try { File.WriteAllText(Path.Combine(Config.Dir, "window.json"), json.Serialize(d)); } catch { }
+        }
+
+        /// The pinned window's place (screen pixels), whether the board was left pinned, and the pop-up settings.
+        void LoadPin()
+        {
+            try
+            {
+                var d = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(Path.Combine(Config.Dir, "window.json")));
+                object v;
+                pinned = d.TryGetValue("pinned", out v) && Convert.ToBoolean(v);
+                var p = d.TryGetValue("pin", out v) ? v as Dictionary<string, object> : null;
+                if (p != null) pinBounds = new Rectangle(Convert.ToInt32(p["x"]), Convert.ToInt32(p["y"]), Math.Max(260, Convert.ToInt32(p["w"])), Math.Max(300, Convert.ToInt32(p["h"])));
+                var t = d.TryGetValue("toast", out v) ? v as Dictionary<string, object> : null;
+                if (t != null)
+                {
+                    toastSeconds = Math.Max(1, Math.Min(10, Convert.ToInt32(t["seconds"])));
+                    toastHold = Convert.ToBoolean(t["hold"]);
+                    toastScreen = Math.Max(0, Convert.ToInt32(t["screen"]));
+                    string c = Convert.ToString(t["corner"]);
+                    toastCorner = c == "br" || c == "bl" || c == "tr" || c == "tl" ? c : "br";
+                    toastDx = Math.Max(0, Convert.ToInt32(t["dx"]));
+                    toastDy = Math.Max(0, Convert.ToInt32(t["dy"]));
+                }
+            }
+            catch { }
         }
 
         void SaveSize()
         {
             if (WindowState != FormWindowState.Normal) return;
+            if (pinned) { pinBounds = Bounds; SaveWindowFile(); return; }   // moved or resized freely
             float s = DpiScale;
             logicalSize = new Size((int)(Width / s), (int)(Height / s));
             SaveWindowFile();
@@ -672,20 +850,33 @@ namespace AgentBoard
                 var d = json.Deserialize<Dictionary<string, object>>(body);
                 failures = 0;
                 int working = Convert.ToInt32(d["working"]), attention = Convert.ToInt32(d["attention"]);
+                object uv;
+                int unread = d.TryGetValue("unread", out uv) && uv != null ? Convert.ToInt32(uv) : 0;
                 string tip = d["tooltip"] as string ?? "에이전트 현황";
-                SetBadge(attention > 0 ? "a" + attention : working > 0 ? "w" + working : "idle");
+                SetBadge((attention > 0 ? "a" + attention : working > 0 ? "w" + working : "idle") + "|" + unread);
                 // NotifyIcon.Text throws past 63 characters here (.NET Framework): that once failed every poll,
                 // so no notification ever showed and the server was started again and again
                 try { tray.Text = tip.Length > 63 ? tip.Substring(0, 62) + "…" : tip; } catch (Exception ex) { Program.Log("tooltip: " + ex.Message); }
+                object av;
+                var askList = d.TryGetValue("asks", out av) ? av as ArrayList : null;
+                if (askList != null) foreach (Dictionary<string, object> q in askList) ShowAsk(q);
                 var events = d["events"] as ArrayList;
                 if (seq >= 0 && events != null && events.Count > 0)
                 {
-                    var last = events[events.Count - 1] as Dictionary<string, object>;
-                    string title = Convert.ToString(last["title"]);
-                    string text = Convert.ToString(last["body"]);
-                    if (events.Count > 1) text += " (외 " + (events.Count - 1) + "개)";
-                    tray.ShowBalloonTip(6000, title, text.Length > 0 ? text : title, "attention".Equals(last["kind"]) ? ToolTipIcon.Warning : ToolTipIcon.Info);
-                    Program.Log("notify: " + title + (events.Count > 1 ? " (+" + (events.Count - 1) + ")" : ""));
+                    if (pinned && !Native.IsIconic(Handle))
+                        Program.Log("notify (shown in the pinned window): " + events.Count);   // the pinned window shows it: no pop-up
+                    else if (events.Count > 3)
+                    {
+                        // a burst: one pop-up that opens the room list
+                        var rooms = new List<string>();
+                        foreach (Dictionary<string, object> e in events) { string t = Str(e, "title"); if (!rooms.Contains(t)) rooms.Add(t); }
+                        ShowToast(new ToastInfo { Title = "새 알림 " + events.Count + "개", Body = string.Join(" · ", rooms.Take(4).ToArray()), Room = "", Icon = "info", Mark = "알" });
+                    }
+                    else foreach (Dictionary<string, object> e in events)
+                    {
+                        string room = Str(e, "room"), agent = Str(e, "agent"), icon = Str(e, "icon"), title = Str(e, "title");
+                        ShowToast(new ToastInfo { Title = title, Body = Str(e, "body"), Room = room, Icon = room.StartsWith("ai:") ? "ai" : icon, Agent = agent, Mark = MarkOf(title, agent), Kind = Str(e, "kind") });
+                    }
                 }
                 seq = Convert.ToInt32(d["seq"]);
             }
@@ -696,6 +887,210 @@ namespace AgentBoard
                 if (failures >= 2) { SetBadge("error"); EnsureServer(false); }
             }
             finally { polling = false; }
+        }
+
+        // ---------- pop-ups (drawn here, not Windows notifications) ----------
+        // At most three cards stacked from a corner of a screen; each goes after toastSeconds (kept while the
+        // pointer is on it, if toastHold). Dragging one moves the stack and remembers the place as a distance
+        // from the nearest corner of that screen (which becomes the pop-ups' screen). Clicking one opens its room:
+        // in the pinned window when pinned, otherwise in the pop-up board.
+        readonly List<ToastForm> toasts = new List<ToastForm>();
+        int toastSeconds = 2, toastScreen = 0, toastDx = 12, toastDy = 12;   // screen 0: the primary screen
+        bool toastHold = true;
+        string toastCorner = "br";
+
+        static string Str(Dictionary<string, object> d, string k)
+        {
+            object v;
+            return d.TryGetValue(k, out v) && v != null ? Convert.ToString(v) : "";
+        }
+
+        /// The letter on an AI pop-up's square: the AI's name ("Claude: 내 차례예요" -> "C").
+        static string MarkOf(string title, string agent)
+        {
+            string t = (title ?? "").Trim();
+            return t.Length > 0 ? t.Substring(0, 1).ToUpperInvariant() : "?";
+        }
+
+        Screen ToastScreen()
+        {
+            var all = OrderedScreens();
+            return toastScreen > 0 && toastScreen <= all.Length ? all[toastScreen - 1] : Screen.PrimaryScreen;
+        }
+
+        void ShowToast(ToastInfo info)
+        {
+            try
+            {
+                var t = new ToastForm(info, dark);
+                t.Clicked += OnToastClicked;
+                t.Gone += delegate(ToastForm f) { toasts.Remove(f); LayoutToasts(null); };
+                t.Dropped += OnToastDropped;
+                toasts.Insert(0, t);
+                while (toasts.Count > 3) { var old = toasts[toasts.Count - 1]; toasts.RemoveAt(toasts.Count - 1); old.Close(); }
+                LayoutToasts(null);
+                t.Appear(toastSeconds, toastHold);
+                Program.Log("pop-up: " + info.Title);
+            }
+            catch (Exception ex) { Program.Log("pop-up: " + ex.Message); }
+        }
+
+        /// Places the cards: the newest at the remembered spot, older ones stacked away from the corner.
+        void LayoutToasts(ToastForm skip)
+        {
+            var wa = ToastScreen().WorkingArea;
+            float s = Native.DpiOfPoint(new Point(wa.Left + wa.Width / 2, wa.Top + wa.Height / 2)) / 96f;
+            int gap = (int)(8 * s);
+            bool right = toastCorner[1] == 'r', bottom = toastCorner[0] == 'b';
+            int y = bottom ? wa.Bottom - (int)(toastDy * s) : wa.Top + (int)(toastDy * s);
+            // questions first (nearest the corner), then the pop-ups
+            var cards = new List<IStackCard>();
+            foreach (var a in asks) cards.Add(a);
+            foreach (var t in toasts) cards.Add(t);
+            foreach (var t in cards)
+            {
+                var size = t.SizeFor(s);
+                int x = right ? wa.Right - (int)(toastDx * s) - size.Width : wa.Left + (int)(toastDx * s);
+                int top = bottom ? y - size.Height : y;
+                x = Math.Max(wa.Left, Math.Min(x, wa.Right - size.Width));
+                top = Math.Max(wa.Top, Math.Min(top, wa.Bottom - size.Height));
+                if (t != skip) t.PlaceAt(new Rectangle(x, top, size.Width, size.Height));
+                y = bottom ? top - gap : top + size.Height + gap;
+            }
+        }
+
+        // ---------- questions before something takes the screen (POST /api/ask) ----------
+        readonly List<AskForm> asks = new List<AskForm>();
+        readonly HashSet<string> askSeen = new HashSet<string>();
+
+        /// Shows an open question once: a card with its buttons and the time left; shown also over the pinned window.
+        void ShowAsk(Dictionary<string, object> q)
+        {
+            string id = Str(q, "id");
+            if (id.Length == 0 || askSeen.Contains(id)) return;
+            askSeen.Add(id);
+            try
+            {
+                var buttons = new List<KeyValuePair<string, string>>();
+                var bl = q.ContainsKey("buttons") ? q["buttons"] as ArrayList : null;
+                if (bl != null) foreach (Dictionary<string, object> b in bl) buttons.Add(new KeyValuePair<string, string>(Str(b, "id"), Str(b, "label")));
+                int left = Convert.ToInt32(q.ContainsKey("left") ? q["left"] : 180);
+                var f = new AskForm(id, Str(q, "title"), Str(q, "body"), buttons, DateTime.Now.AddSeconds(left), dark);
+                string raise = Str(q, "raise");
+                string first = buttons.Count > 0 ? buttons[0].Key : "";
+                f.Answered += delegate(AskForm a, string answer)
+                {
+                    // the click lets this app hand the foreground on: bring the asked-for program forward (the first button)
+                    Native.AllowSetForegroundWindow(-1);
+                    if (answer == first && raise.Length > 0) RaiseProgram(raise);
+                    PostAnswer(a.Id, answer);
+                };
+                f.FormClosed += delegate { asks.Remove(f); LayoutToasts(null); };
+                asks.Insert(0, f);
+                LayoutToasts(null);
+                f.Appear();
+                Program.Log("question: " + Str(q, "title"));
+            }
+            catch (Exception ex) { Program.Log("question: " + ex.Message); }
+        }
+
+        void RaiseProgram(string name)
+        {
+            try
+            {
+                foreach (var p in Process.GetProcessesByName(name))
+                {
+                    IntPtr h = p.MainWindowHandle;
+                    if (h == IntPtr.Zero) continue;
+                    if (Native.IsIconic(h)) Native.ShowWindow(h, 9);
+                    Native.ForceForeground(h);
+                    Program.Log("question: brought " + name + " forward" + (Native.ForegroundPid() == p.Id ? "" : " - not in front"));
+                    return;
+                }
+                Program.Log("question: no window of " + name);
+            }
+            catch (Exception ex) { Program.Log("question: raise " + name + ": " + ex.Message); }
+        }
+
+        void PostAnswer(string id, string answer)
+        {
+            string body = json.Serialize(new Dictionary<string, object> { { "id", id }, { "answer", answer } });
+            Task.Run(delegate
+            {
+                try
+                {
+                    var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + cfg.Port + "/api/ask/answer");
+                    req.Method = "POST";
+                    req.Proxy = null;
+                    req.Timeout = 10000;
+                    req.ContentType = "application/json";
+                    req.Headers["X-Agent-Board"] = "1";
+                    byte[] data = Encoding.UTF8.GetBytes(body);
+                    using (var st = req.GetRequestStream()) st.Write(data, 0, data.Length);
+                    using (var res = (HttpWebResponse)req.GetResponse()) { }
+                    Program.Log("question answered: " + answer);
+                }
+                catch (Exception ex) { Program.Log("question answer failed: " + ex.Message); }
+            });
+        }
+
+        void OnToastClicked(ToastForm t)
+        {
+            string room = t.Info.Room;
+            toasts.Remove(t);
+            t.Close();
+            LayoutToasts(null);
+            ShowBoard(TrayAnchor(), true);   // the pinned window when pinned, otherwise the pop-up board
+            if (webReady) { try { web.CoreWebView2.PostWebMessageAsJson(json.Serialize(new Dictionary<string, object> { { "type", "open" }, { "room", room } })); } catch { } }
+        }
+
+        /// A card was dragged: its place becomes the stack's, measured from the nearest corner of its screen.
+        void OnToastDropped(ToastForm t)
+        {
+            var r = t.Bounds;
+            var sc = Screen.FromRectangle(r);
+            var wa = sc.WorkingArea;
+            float s = Native.DpiOfPoint(new Point(wa.Left + wa.Width / 2, wa.Top + wa.Height / 2)) / 96f;
+            bool right = r.Left + r.Width / 2 > wa.Left + wa.Width / 2, bottom = r.Top + r.Height / 2 > wa.Top + wa.Height / 2;
+            toastCorner = (bottom ? "b" : "t") + (right ? "r" : "l");
+            toastDx = Math.Max(0, (int)((right ? wa.Right - r.Right : r.Left - wa.Left) / s));
+            toastDy = Math.Max(0, (int)((bottom ? wa.Bottom - r.Bottom : r.Top - wa.Top) / s));
+            var all = OrderedScreens();
+            int idx = Array.FindIndex(all, delegate(Screen x) { return x.DeviceName == sc.DeviceName; });
+            if (ToastScreen().DeviceName != sc.DeviceName) toastScreen = sc.Primary ? 0 : idx + 1;
+            toasts.Remove(t);
+            toasts.Insert(0, t);
+            LayoutToasts(t);
+            SaveWindowFile();
+            SendToast();
+            Program.Log("pop-up moved: " + toastCorner + " " + toastDx + "," + toastDy + " on screen " + toastScreen);
+        }
+
+        void SetToast(Dictionary<string, object> d)
+        {
+            object v;
+            if (d.TryGetValue("seconds", out v)) toastSeconds = Math.Max(1, Math.Min(10, Convert.ToInt32(v)));
+            if (d.TryGetValue("hold", out v)) toastHold = Convert.ToBoolean(v);
+            if (d.TryGetValue("screen", out v)) { int n = Convert.ToInt32(v); toastScreen = n < 0 || n > OrderedScreens().Length ? 0 : n; }
+            SaveWindowFile();
+            LayoutToasts(null);
+            SendToast();
+        }
+
+        void ResetToastPlace()
+        {
+            toastCorner = "br"; toastDx = 12; toastDy = 12;
+            SaveWindowFile();
+            LayoutToasts(null);
+            SendToast();
+        }
+
+        void SendToast()
+        {
+            if (!webReady) return;
+            var list = new List<object> { new Dictionary<string, object> { { "value", 0 }, { "label", "주 화면" } } };
+            foreach (var o in ScreenOptions()) if (o.Key > 0) list.Add(new Dictionary<string, object> { { "value", o.Key }, { "label", o.Value } });
+            try { web.CoreWebView2.PostWebMessageAsJson(json.Serialize(new Dictionary<string, object> { { "type", "toast" }, { "seconds", toastSeconds }, { "hold", toastHold }, { "screen", toastScreen }, { "options", list } })); } catch { }
         }
 
         // ---------- icon and badge ----------
@@ -714,27 +1109,68 @@ namespace AgentBoard
         void ApplyBadge(bool overlayOnly)
         {
             Color c; string text;
-            if (badge == "error") { c = Color.FromArgb(220, 38, 38); text = "!"; }
-            else if (badge.StartsWith("a")) { c = Color.FromArgb(217, 119, 6); text = badge.Substring(1); }
-            else if (badge.StartsWith("w")) { c = Color.FromArgb(37, 99, 235); text = badge.Substring(1); }
+            string state = badge, unreadText = "";
+            int bar = badge.IndexOf('|');
+            if (bar >= 0)
+            {
+                state = badge.Substring(0, bar);
+                int unread;
+                if (int.TryParse(badge.Substring(bar + 1), out unread) && unread > 0) unreadText = unread > 9 ? "9+" : unread.ToString();
+            }
+            if (state == "error") { c = Color.FromArgb(220, 38, 38); text = "!"; }
+            else if (state.StartsWith("a")) { c = Color.FromArgb(217, 119, 6); text = state.Substring(1); }
+            else if (state.StartsWith("w")) { c = Color.FromArgb(37, 99, 235); text = state.Substring(1); }
             else { c = Color.FromArgb(107, 114, 128); text = ""; }
             if (text.Length > 2) text = "99";
             if (!overlayOnly)
             {
                 IntPtr old = trayIconHandle;
-                trayIconHandle = Draw(32, c, text, true);
+                trayIconHandle = Draw(32, c, text, true, unreadText);
                 tray.Icon = Icon.FromHandle(trayIconHandle);
                 if (old != IntPtr.Zero) Native.DestroyIcon(old);
             }
             if (taskbar == null) return;
             IntPtr oldOverlay = overlayHandle;
-            overlayHandle = text.Length > 0 ? Draw(32, c, text, false) : IntPtr.Zero;
-            try { taskbar.SetOverlayIcon(Handle, overlayHandle, text.Length > 0 ? (badge.StartsWith("a") ? "내 차례 " : badge == "error" ? "연결 안 됨" : "작업 중 ") + text : ""); } catch { }
+            bool any = text.Length > 0 || unreadText.Length > 0;
+            overlayHandle = any ? Draw(32, c, text, false, unreadText) : IntPtr.Zero;
+            string what = text.Length > 0 ? (state.StartsWith("a") ? "내 차례 " : state == "error" ? "연결 안 됨" : "작업 중 ") + (state == "error" ? "" : text) : "";
+            if (unreadText.Length > 0) what = (what.Length > 0 ? what + " · " : "") + "안 읽은 알림 " + unreadText;
+            try { taskbar.SetOverlayIcon(Handle, overlayHandle, what); } catch { }
             if (oldOverlay != IntPtr.Zero) Native.DestroyIcon(oldOverlay);
         }
 
         /// The tray icon: a rounded square in the state's colour with the count (or a pulse line).
-        /// The overlay: a round badge with the count.
+        /// The overlay: a round badge with the count. Unread notices add a red dot with their number at the
+        /// top right, like a chat app's (the overlay with nothing else to show is that red dot alone).
+        static IntPtr Draw(int size, Color c, string text, bool square, string unread)
+        {
+            if (unread.Length == 0) return Draw(size, c, text, square);
+            using (var bmp = new Bitmap(size, size))
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                g.Clear(Color.Transparent);
+                if (square || text.Length > 0)
+                {
+                    // the state, a little smaller, at the bottom left
+                    IntPtr inner = Draw(size, c, text, square);
+                    using (var ico = Icon.FromHandle(inner))
+                    using (var ib = ico.ToBitmap())
+                        g.DrawImage(ib, new Rectangle(0, (int)(size * 0.22f), (int)(size * 0.78f), (int)(size * 0.78f)));
+                    Native.DestroyIcon(inner);
+                }
+                float d = square || text.Length > 0 ? size * 0.6f : size - 1;
+                var dot = new RectangleF(size - d, 0, d - 0.5f, d - 0.5f);
+                using (var red = new SolidBrush(Color.FromArgb(239, 68, 68))) g.FillEllipse(red, dot);
+                float fs = unread.Length == 1 ? d * 0.66f : d * 0.5f;
+                using (var f = new Font("Segoe UI", fs, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                    g.DrawString(unread, f, Brushes.White, new RectangleF(dot.X, dot.Y + d * 0.03f, dot.Width, dot.Height), sf);
+                return bmp.GetHicon();
+            }
+        }
+
         static IntPtr Draw(int size, Color c, string text, bool square)
         {
             using (var bmp = new Bitmap(size, size))
@@ -781,10 +1217,282 @@ namespace AgentBoard
         }
     }
 
+    interface IStackCard
+    {
+        Size SizeFor(float s);
+        void PlaceAt(Rectangle r);
+    }
+
+    class ToastInfo
+    {
+        public string Title = "", Body = "", Room = "", Icon = "info", Agent = "", Mark = "?", Kind = "";
+    }
+
+    /// One pop-up card, drawn here with GDI: a coloured square with a letter (the AI's brand colour, or the
+    /// room's: chat and info rooms rose, 자동화 green), the title, the time, two lines of text and a close mark. Shown without
+    /// taking the keyboard from anyone; dragged by itself; clicked to open its room.
+    class ToastForm : Form, IStackCard
+    {
+        public readonly ToastInfo Info;
+        public event Action<ToastForm> Clicked, Gone, Dropped;
+        readonly bool dark;
+        readonly DateTime shownAt = DateTime.Now;
+        readonly System.Windows.Forms.Timer life = new System.Windows.Forms.Timer();
+        bool hover, hold, down, dragged, overClose;
+        Point downAt, formAtDown;
+        float scale = 1f;
+
+        public ToastForm(ToastInfo info, bool dark)
+        {
+            Info = info;
+            this.dark = dark;
+            Text = "에이전트 현황 알림";
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            DoubleBuffered = true;
+            BackColor = dark ? Color.FromArgb(43, 43, 43) : Color.White;
+            life.Tick += delegate { life.Stop(); if (!(hold && hover)) Close(); };
+            MouseEnter += delegate { hover = true; if (hold) life.Stop(); };
+            MouseLeave += delegate
+            {
+                hover = false; overClose = false; Invalidate();
+                if (hold && !IsDisposed) { life.Stop(); life.Start(); }   // the full time again once the pointer leaves
+            };
+            MouseDown += delegate(object o, MouseEventArgs e)
+            {
+                if (e.Button != MouseButtons.Left) return;
+                down = true; dragged = false; downAt = Cursor.Position; formAtDown = Location;
+            };
+            MouseMove += delegate(object o, MouseEventArgs e)
+            {
+                bool oc = CloseBox.Contains(e.Location);
+                if (oc != overClose) { overClose = oc; Invalidate(); }
+                if (!down) return;
+                var p = Cursor.Position;
+                if (!dragged && Math.Abs(p.X - downAt.X) + Math.Abs(p.Y - downAt.Y) > 4) dragged = true;
+                if (dragged) Location = new Point(formAtDown.X + p.X - downAt.X, formAtDown.Y + p.Y - downAt.Y);
+            };
+            MouseUp += delegate(object o, MouseEventArgs e)
+            {
+                if (!down) return;
+                down = false;
+                if (dragged) { if (Dropped != null) Dropped(this); return; }
+                if (CloseBox.Contains(e.Location)) { Close(); return; }
+                if (Clicked != null) Clicked(this);
+            };
+            FormClosed += delegate { life.Stop(); life.Dispose(); if (Gone != null) Gone(this); };
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x08000000 | 0x00000080 | 0x00000008;   // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
+                return cp;
+            }
+        }
+
+        public Size SizeFor(float s) { scale = s; return new Size((int)(340 * s), (int)(80 * s)); }
+
+        public void PlaceAt(Rectangle r) { Bounds = r; Invalidate(); }
+
+        public void Appear(int seconds, bool keepUnderPointer)
+        {
+            hold = keepUnderPointer;
+            life.Interval = Math.Max(1, seconds) * 1000;
+            Show();   // without activation (ShowWithoutActivation)
+            Native.RoundCorners(Handle);
+            Native.SetWindowPos(Handle, (IntPtr)(-1), 0, 0, 0, 0, 0x0001u | 0x0002u | 0x0010u);   // HWND_TOPMOST, NOSIZE | NOMOVE | NOACTIVATE
+            life.Start();
+        }
+
+        Rectangle CloseBox { get { return new Rectangle(Width - (int)(30 * scale), (int)(6 * scale), (int)(24 * scale), (int)(22 * scale)); } }
+
+        static Color ColorOf(ToastInfo i)
+        {
+            if (i.Icon == "ai")
+            {
+                switch (i.Agent)
+                {
+                    case "claude": return Color.FromArgb(217, 119, 87);
+                    case "claude-chat": return Color.FromArgb(180, 83, 47);
+                    case "codex": case "chatgpt": return Color.FromArgb(16, 163, 127);
+                    case "gemini": return Color.FromArgb(66, 133, 244);
+                    case "antigravity": return Color.FromArgb(52, 168, 83);
+                    case "kiro": return Color.FromArgb(124, 58, 237);
+                    case "amp": return Color.FromArgb(244, 63, 94);
+                    case "kilo": return Color.FromArgb(245, 158, 11);
+                    case "vscode-copilot": return Color.FromArgb(0, 122, 204);
+                    default: return Color.FromArgb(37, 99, 235);
+                }
+            }
+            switch (i.Icon)
+            {
+                case "auto": return Color.FromArgb(5, 150, 105);
+                case "news": return Color.FromArgb(8, 145, 178);
+                case "bot": return Color.FromArgb(124, 58, 237);
+                case "alert": return Color.FromArgb(220, 38, 38);
+                default: return Color.FromArgb(225, 29, 72);   // chat, info: the 알림 tab's rose
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            float s = scale;
+            Color fg = dark ? Color.FromArgb(242, 242, 242) : Color.FromArgb(27, 27, 27);
+            Color muted = dark ? Color.FromArgb(180, 180, 180) : Color.FromArgb(97, 97, 97);
+            Color line = dark ? Color.FromArgb(70, 70, 70) : Color.FromArgb(220, 220, 220);
+            using (var pen = new Pen(line)) g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+            // the square with a letter
+            var sq = new RectangleF(12 * s, 13 * s, 32 * s, 32 * s);
+            using (var path = new GraphicsPath())
+            {
+                float d = 18 * s;
+                path.AddArc(sq.X, sq.Y, d, d, 180, 90); path.AddArc(sq.Right - d, sq.Y, d, d, 270, 90);
+                path.AddArc(sq.Right - d, sq.Bottom - d, d, d, 0, 90); path.AddArc(sq.X, sq.Bottom - d, d, d, 90, 90); path.CloseFigure();
+                using (var b = new SolidBrush(ColorOf(Info))) g.FillPath(b, path);
+            }
+            using (var f = new Font("Malgun Gothic", 14 * s, FontStyle.Bold, GraphicsUnit.Pixel))
+                TextRenderer.DrawText(g, Info.Mark, f, Rectangle.Round(sq), Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+            int x0 = (int)(54 * s), right = Width - (int)(34 * s);
+            string when = shownAt.ToString("HH:mm");
+            using (var small = new Font("Segoe UI", 11.5f * s, FontStyle.Regular, GraphicsUnit.Pixel))
+            {
+                var tw = TextRenderer.MeasureText(g, when, small, Size.Empty, TextFormatFlags.NoPadding);
+                TextRenderer.DrawText(g, when, small, new Point(right - tw.Width, (int)(11 * s)), muted, TextFormatFlags.NoPadding);
+                using (var bold = new Font("Malgun Gothic", 13 * s, FontStyle.Bold, GraphicsUnit.Pixel))
+                    TextRenderer.DrawText(g, Info.Title, bold, new Rectangle(x0, (int)(9 * s), right - tw.Width - (int)(8 * s) - x0, (int)(20 * s)), fg, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            }
+            using (var body = new Font("Malgun Gothic", 12 * s, FontStyle.Regular, GraphicsUnit.Pixel))
+                TextRenderer.DrawText(g, Info.Body, body, new Rectangle(x0, (int)(31 * s), Width - x0 - (int)(14 * s), (int)(38 * s)), muted, TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl);
+            // the close mark
+            var cb = CloseBox;
+            if (overClose) using (var hb = new SolidBrush(dark ? Color.FromArgb(70, 70, 70) : Color.FromArgb(235, 235, 235))) g.FillRectangle(hb, cb);
+            float cx = cb.X + cb.Width / 2f, cy = cb.Y + cb.Height / 2f, r = 4.5f * s;
+            using (var cp = new Pen(muted, 1.6f * s)) { g.DrawLine(cp, cx - r, cy - r, cx + r, cy + r); g.DrawLine(cp, cx - r, cy + r, cx + r, cy - r); }
+        }
+    }
+
+    /// A question card: title, a line of text, "2:41 뒤 시작" counting down, and up to three buttons.
+    /// Clicking a button answers it; at the deadline it goes away unanswered (the asking script goes ahead).
+    class AskForm : Form, IStackCard
+    {
+        public readonly string Id;
+        public event Action<AskForm, string> Answered;
+        readonly string title, body;
+        readonly List<KeyValuePair<string, string>> buttons;
+        readonly DateTime deadline;
+        readonly bool dark;
+        readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer { Interval = 1000 };
+        float scale = 1f;
+        int hot = -1;
+
+        public AskForm(string id, string title, string body, List<KeyValuePair<string, string>> buttons, DateTime deadline, bool dark)
+        {
+            Id = id; this.title = title; this.body = body; this.buttons = buttons; this.deadline = deadline; this.dark = dark;
+            Text = "에이전트 현황 질문";
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            DoubleBuffered = true;
+            BackColor = dark ? Color.FromArgb(43, 43, 43) : Color.White;
+            tick.Tick += delegate { if (DateTime.Now >= deadline) Close(); else Invalidate(); };
+            MouseMove += delegate(object o, MouseEventArgs e) { int h = HitButton(e.Location); if (h != hot) { hot = h; Invalidate(); } };
+            MouseLeave += delegate { hot = -1; Invalidate(); };
+            MouseUp += delegate(object o, MouseEventArgs e)
+            {
+                if (e.Button != MouseButtons.Left) return;
+                int h = HitButton(e.Location);
+                if (h < 0) return;
+                if (Answered != null) Answered(this, buttons[h].Key);
+                Close();
+            };
+            FormClosed += delegate { tick.Stop(); tick.Dispose(); };
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams
+        {
+            get { var cp = base.CreateParams; cp.ExStyle |= 0x08000000 | 0x00000080 | 0x00000008; return cp; }
+        }
+
+        public Size SizeFor(float s) { scale = s; return new Size((int)(340 * s), (int)(124 * s)); }
+        public void PlaceAt(Rectangle r) { Bounds = r; Invalidate(); }
+
+        public void Appear()
+        {
+            Show();
+            Native.RoundCorners(Handle);
+            Native.SetWindowPos(Handle, (IntPtr)(-1), 0, 0, 0, 0, 0x0001u | 0x0002u | 0x0010u);
+            tick.Start();
+        }
+
+        Rectangle ButtonRect(int i)
+        {
+            float s = scale;
+            int n = Math.Max(1, buttons.Count), pad = (int)(12 * s), gap = (int)(6 * s), h = (int)(30 * s);
+            int w = (Width - 2 * pad - (n - 1) * gap) / n;
+            return new Rectangle(pad + i * (w + gap), Height - pad - h, w, h);
+        }
+
+        int HitButton(Point p)
+        {
+            for (int i = 0; i < buttons.Count; i++) if (ButtonRect(i).Contains(p)) return i;
+            return -1;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float s = scale;
+            Color fg = dark ? Color.FromArgb(242, 242, 242) : Color.FromArgb(27, 27, 27);
+            Color muted = dark ? Color.FromArgb(180, 180, 180) : Color.FromArgb(97, 97, 97);
+            Color line = dark ? Color.FromArgb(70, 70, 70) : Color.FromArgb(220, 220, 220);
+            Color rose = Color.FromArgb(225, 29, 72);
+            using (var pen = new Pen(rose, 1.5f * s)) g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+            int x0 = (int)(14 * s);
+            var left = deadline - DateTime.Now;
+            if (left < TimeSpan.Zero) left = TimeSpan.Zero;
+            string when = string.Format("{0}:{1:00} 뒤 시작", (int)left.TotalMinutes, left.Seconds);
+            using (var small = new Font("Malgun Gothic", 11.5f * s, FontStyle.Bold, GraphicsUnit.Pixel))
+            {
+                var tw = TextRenderer.MeasureText(g, when, small, Size.Empty, TextFormatFlags.NoPadding);
+                TextRenderer.DrawText(g, when, small, new Point(Width - x0 - tw.Width, (int)(11 * s)), rose, TextFormatFlags.NoPadding);
+                using (var bold = new Font("Malgun Gothic", 13 * s, FontStyle.Bold, GraphicsUnit.Pixel))
+                    TextRenderer.DrawText(g, title, bold, new Rectangle(x0, (int)(9 * s), Width - 2 * x0 - tw.Width - (int)(8 * s), (int)(20 * s)), fg, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            }
+            using (var f = new Font("Malgun Gothic", 12 * s, FontStyle.Regular, GraphicsUnit.Pixel))
+                TextRenderer.DrawText(g, body, f, new Rectangle(x0, (int)(32 * s), Width - 2 * x0, (int)(36 * s)), muted, TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl);
+            for (int i = 0; i < buttons.Count; i++)
+            {
+                var r = ButtonRect(i);
+                bool primary = i == 0;
+                Color bg = primary ? rose : (hot == i ? (dark ? Color.FromArgb(70, 70, 70) : Color.FromArgb(235, 235, 235)) : BackColor);
+                if (primary && hot == i) bg = Color.FromArgb(190, 18, 60);
+                using (var b = new SolidBrush(bg)) g.FillRectangle(b, r);
+                if (!primary) using (var pen = new Pen(line)) g.DrawRectangle(pen, r.X, r.Y, r.Width - 1, r.Height - 1);
+                using (var f = new Font("Malgun Gothic", 12 * s, FontStyle.Bold, GraphicsUnit.Pixel))
+                    TextRenderer.DrawText(g, buttons[i].Value, f, r, primary ? Color.White : fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+            }
+        }
+    }
+
     static class Native
     {
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int RegisterWindowMessage(string name);
         [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr w, IntPtr l);
+        [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr w, IntPtr l);
+        [DllImport("user32.dll")] public static extern bool ReleaseCapture();
         [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int pid);
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int cmd);
