@@ -1410,8 +1410,8 @@ namespace AgentBoard
         }
     }
 
-    /// A question card: title, a line of text, "2:41 뒤 시작" counting down, and up to three buttons.
-    /// Clicking a button answers it; at the deadline it goes away unanswered (the asking script goes ahead).
+    /// A question card: title, a line of text, "2:41 남음" counting down, and up to three buttons.
+    /// Clicking a button answers it; at the deadline it goes away unanswered (the asking script decides what that means).
     class AskForm : Form, IStackCard
     {
         public readonly string Id;
@@ -1492,7 +1492,7 @@ namespace AgentBoard
             int x0 = (int)(14 * s);
             var left = deadline - DateTime.Now;
             if (left < TimeSpan.Zero) left = TimeSpan.Zero;
-            string when = string.Format("{0}:{1:00} 뒤 시작", (int)left.TotalMinutes, left.Seconds);
+            string when = string.Format("{0}:{1:00} 남음", (int)left.TotalMinutes, left.Seconds);
             using (var small = new Font("Malgun Gothic", 11.5f * s, FontStyle.Bold, GraphicsUnit.Pixel))
             {
                 var tw = TextRenderer.MeasureText(g, when, small, Size.Empty, TextFormatFlags.NoPadding);
