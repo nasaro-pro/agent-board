@@ -59,8 +59,10 @@ const state = {
   convo: new Map(), drafts: {},
   // 알림: rooms from GET /api/inbox; `room` is the open one; its notices load from /api/inbox/room
   inbox: { rooms: [], unread: 0, loaded: false, error: '' }, room: null, notices: new Map(), leaving: '',
-  // the taskbar app's "옆에 고정" window: 알림 above, 작업 below; pinView is another tab shown over both
-  pinned: false, pinView: null,
+  // the taskbar app's "옆에 고정" window: 알림 above, 작업 below; pinView is another tab shown over both;
+  // an open room or `session` (a 작업 session, pc|key) takes the whole window
+  pinned: false, pinView: null, session: null,
+  fwd: [],         // the views left with back (newest last), for the mouse's forward button
   screens: null,   // from the taskbar app: { current, options: [{ value, label }] }
   toast: null,     // the taskbar app's pop-up settings: { seconds, hold, screen, options: [{ value, label }] }
   settings: null, settingsAt: 0, settingsError: ''   // GET /api/settings, loaded when the 설정 tab opens
@@ -320,7 +322,7 @@ function renderHeader() {
     const n = id === 'work' ? (counts.att || counts.work) : id === 'inbox' ? (unread || undefined) : id === 'apps' ? counts.apps : id === 'auto' ? counts.auto : undefined
     return el('button', {
       class: `tab${state.tab === id ? ' on' : ''}`, 'data-tab': id, role: 'tab', 'aria-selected': String(state.tab === id),
-      onclick: () => { if (id === 'inbox' && state.tab === 'inbox') state.room = null; state.tab = id; main.scrollTop = 0; if (id === 'settings') void loadSettings(); void savePrefs({ tab: id }) }
+      onclick: () => { if (id === 'inbox' && state.tab === 'inbox') state.room = null; state.tab = id; state.fwd = []; main.scrollTop = 0; if (id === 'settings') void loadSettings(); void savePrefs({ tab: id }) }
     }, svg(icon), label, n !== undefined && (state.data || id === 'inbox') ? el('span', { class: `n${id === 'work' && counts.att ? ' att' : ''}${id === 'inbox' ? ' unread' : ''}` }, n > 99 ? '99+' : String(n)) : null)
   }))
 
@@ -341,7 +343,7 @@ function renderHeader() {
   if (state.pinned) {
     mini.replaceChildren(...TABS.filter(([id]) => id !== 'work' && id !== 'inbox').map(([id, label, icon]) => el('button', {
       class: `icon-btn sm${state.pinView === id ? ' on' : ''}`, 'data-tab': id, title: label, 'aria-label': label,
-      onclick: () => { state.pinView = state.pinView === id ? null : id; main.scrollTop = 0; if (id === 'settings') void loadSettings(); render() }
+      onclick: () => { if (state.pinView === id) return goBack(); state.pinView = id; state.fwd = []; main.scrollTop = 0; if (id === 'settings') void loadSettings(); render() }
     }, svg(icon))))
   }
 }
@@ -349,15 +351,22 @@ function renderHeader() {
 // ---------- 작업 ----------
 const metaOf = (a) => [a.label, model(a.model), a.sourceLabel, a.workspace || folderName(a.cwd), multi() ? a.pc : ''].filter(Boolean).join(' · ')
 const dl = (k, v) => [el('dt', {}, k), el('dd', {}, v)]
-function agentRow(a) {
+// A session's row; clicked, the pop-up opens it in place and the pinned window over the whole window
+// (`full`: that view, the row under a back button, for an Orca session laid out like a chat).
+function agentRow(a, full = false) {
   const id = `${a.pc}|${a.key}`
-  const open = state.open.has(id)
+  const open = full || (!state.pinned && state.open.has(id))
   const canGo = a.local && !a.auto
   const goTitle = a.orca ? 'Orca에서 이 세션으로 이동' : a.source === 'editor' && a.agent === 'claude' ? '원래 앱에서 이 대화 열기' : a.state === 'closed' ? '원래 앱에서 다시 열기' : '원래 앱 창을 앞으로'
   const goNow = (e) => { e.stopPropagation(); act(`go:${id}`, () => go('row', { pc: a.pc, key: a.key }, a.orca ? orcaPid() : a.hostPid || 0)) }
-  const row = el('div', {
+  const row = el('div', full ? { class: `row${a.state === 'closed' ? ' dim' : ''}` } : {
     class: `row${open ? ' open' : ''}${a.state === 'closed' ? ' dim' : ''}`, tabindex: '0', role: 'button', 'aria-expanded': String(open),
-    onclick: () => { open ? state.open.delete(id) : state.open.add(id); render() },
+    onclick: () => {
+      if (state.pinned) return openSession(a)
+      if (open) state.open.delete(id)
+      else { state.open.add(id); readTurnNotices(a) }
+      render()
+    },
     onkeydown: (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); e.currentTarget.click() } }
   },
   logo(a.agent, a.label),
@@ -371,9 +380,11 @@ function agentRow(a) {
     canGo ? el('button', { class: 'go-btn', title: goTitle, 'aria-label': goTitle, onclick: goNow, disabled: state.busy.has(`go:${id}`) }, svg('go')) : null))
   if (!open) return [row]
   const t = a.tokens
-  return [row, el('div', { class: 'detail' },
-    a.orca && a.local ? chatBox(a) : a.lastText ? el('p', { class: 'last' }, a.lastText) : null,
-    !a.orca && a.local && !a.auto ? el('div', { class: 'chat-note' }, 'Orca 밖 세션이라 메시지는 그 앱에서 보내야 해요. → 를 누르면 원래 앱이 열려요.') : null,
+  const chat = a.orca && a.local ? chatBox(a) : null
+  const lead = [
+    chat || (a.lastText ? el('p', { class: 'last' }, a.lastText) : null),
+    !a.orca && a.local && !a.auto ? el('div', { class: 'chat-note' }, 'Orca 밖 세션이라 메시지는 그 앱에서 보내야 해요. → 를 누르면 원래 앱이 열려요.') : null]
+  const info = [
     el('dl', {},
       ...dl('상태', `${STATES.find((s) => s.id === a.state)?.label || a.state}${a.exact ? '' : ' (기록 활동으로 추정)'}${a.hint ? ` · ${a.hint}` : ''}`),
       ...dl('모델', a.model || '기록 없음'),
@@ -386,7 +397,33 @@ function agentRow(a) {
       ...(a.sessionId ? dl('세션 ID', a.sessionId) : [])),
     el('div', { class: 'actions' },
       canGo ? el('button', { class: 'btn primary', onclick: goNow, disabled: state.busy.has(`go:${id}`) }, a.orca ? 'Orca에서 열기' : a.state === 'closed' ? '원래 앱에서 다시 열기' : '원래 앱 창 앞으로') : null,
-      !a.local ? el('span', { class: 'meta' }, '다른 PC의 세션은 그 PC에서 열 수 있어요') : null))]
+      !a.local ? el('span', { class: 'meta' }, '다른 PC의 세션은 그 PC에서 열 수 있어요') : null)]
+  if (!full) return [row, el('div', { class: 'detail' }, ...lead, ...info)]
+  const head = el('div', { class: 'session-h' }, el('button', { class: 'icon-btn sm', title: '목록으로', 'aria-label': '목록으로', onclick: goBack }, svg('back')), row)
+  // an Orca session: details on top, the conversation filling the middle, the input at the bottom
+  if (chat) return [el('div', { class: 'session', 'data-scroll': `session:${id}` }, head, el('div', { class: 'detail' }, ...info), chat)]
+  return [el('div', { class: 'session', 'data-scroll': `session:${id}` }, head, el('div', { class: 'detail' }, ...lead, ...info))]
+}
+/** The pinned window: a 작업 session over the whole window (back returns to 알림 and 작업). */
+function openSession(a) {
+  state.session = `${a.pc}|${a.key}`
+  state.fwd = []
+  readTurnNotices(a)
+  render()
+}
+function renderSession(id) {
+  const a = agentRows().find((x) => `${x.pc}|${x.key}` === id)
+  if (a) return agentRow(a, true)
+  return [el('div', { class: 'session' }, el('div', { class: 'session-h' },
+    el('button', { class: 'icon-btn sm', title: '목록으로', 'aria-label': '목록으로', onclick: goBack }, svg('back')),
+    el('div', { class: 'note' }, '이 세션은 지금 작업 목록에 없어요 (닫힌 지 오래됐거나 보는 범위 밖이에요).')))]
+}
+/** A session waiting for you is answered under 작업 (its room is out of the 알림 list meanwhile):
+ *  opening it there reads that room's notices. */
+function readTurnNotices(a) {
+  if (a.state !== 'attention') return
+  const r = state.inbox.rooms.find((x) => x.ai && x.meta?.pc === a.pc && x.meta?.key === a.key)
+  if (r) markReadSoon(r.id)
 }
 // ---------- talking to an Orca agent from here ----------
 // The expanded row shows the latest messages (orca agent read) and an input. 보내기 queues behind a
@@ -432,7 +469,7 @@ async function loadConvo(key) {
 }
 setInterval(() => {
   if (state.hidden || document.visibilityState !== 'visible') return
-  for (const id of state.open) {
+  for (const id of state.pinned ? [state.session].filter(Boolean) : state.open) {
     const [pc, ...rest] = id.split('|'); const key = rest.join('|')
     const p = (state.data?.pcs || []).find((x) => x.pc === pc && x.local)
     if (p?.agents.some((a) => a.key === key && a.orca)) void loadConvo(key)
@@ -462,7 +499,8 @@ function renderWork() {
 
 // ---------- 알림 ----------
 // Rooms like a chat app's: one per AI session that told you something, the 자동화 room, and whatever scripts
-// post (notify.mjs). AI rooms waiting for you stay on top; the rest go by their last notice. Inside a room the
+// post (notify.mjs), by their last notice. A session waiting for you is answered under 작업: its room leaves
+// this list until its turn is over. Inside a room the
 // notices run top to bottom, newest last; an AI room also shows the session's latest messages as bubbles
 // and, for an Orca session, an input to answer it.
 const DAYS = ['일', '월', '화', '수', '목', '금', '토']
@@ -525,6 +563,7 @@ function mdLite(text) {
 
 function openRoom(id) {
   state.room = id
+  state.fwd = []
   if (!state.notices.has(id)) void loadNotices(id)
   markReadSoon(id)
   render()
@@ -539,11 +578,8 @@ function markReadSoon(id) {
 }
 
 function roomRow(r) {
-  const row = r.ai ? liveRowOf(r) : null
-  // an AI room: what it waits for (or its last notice), then its last reply; other rooms: title, first line
-  const preview = r.ai
-    ? [row?.state === 'attention' ? '' : r.last.title, firstLine(r.last.text)].filter(Boolean).join(' · ')
-    : [r.last.title, firstLine(r.last.text)].filter(Boolean).join(' · ')
+  // the last notice's title, then the first line of its text (an AI room: its last reply)
+  const preview = [r.last.title, firstLine(r.last.text)].filter(Boolean).join(' · ')
   return el('div', {
     class: `room-row${r.unread ? ' fresh' : ''}`, role: 'button', tabindex: '0', title: r.title,
     onclick: () => openRoom(r.id),
@@ -552,7 +588,7 @@ function roomRow(r) {
   roomIcon(r),
   el('div', { class: 'body' },
     el('div', { class: 'title' }, r.title, r.ai && multi() && r.meta?.pc ? el('span', { class: 'pc' }, r.meta.pc) : null),
-    el('div', { class: 'meta' }, row?.state === 'attention' ? el('span', { class: 'att-txt' }, `${row.hint || '내 차례'} · `) : null, preview)),
+    el('div', { class: 'meta' }, preview)),
   el('div', { class: 'side' },
     el('span', { class: 'when', title: clock(r.lastAt) }, ago(r.lastAt)),
     r.unread ? el('span', { class: 'badge' }, r.unread > 99 ? '99+' : String(r.unread)) : null))
@@ -562,15 +598,13 @@ function renderRoomList() {
   if (!ib.loaded) return [el('div', { class: 'note' }, '불러오는 중…')]
   const out = []
   if (ib.error) out.push(el('div', { class: 'note err' }, `알림을 불러오지 못했어요: ${ib.error}`))
-  const list = ib.rooms.filter((r) => !r.ai || state.pc === 'all' || r.meta?.pc === state.pc)
+  // a session waiting for you is answered under 작업, not here
+  const list = ib.rooms.filter((r) => (!r.ai || state.pc === 'all' || r.meta?.pc === state.pc) && !(r.ai && liveRowOf(r)?.state === 'attention'))
   if (!list.length) {
     out.push(el('div', { class: 'note' }, 'AI가 일을 끝내거나 승인을 기다리면, 또는 자동화가 글을 올리면 여기에 방이 생겨요.'))
     return out
   }
-  const mine = list.filter((r) => r.ai && liveRowOf(r)?.state === 'attention')
-  const rest = list.filter((r) => !mine.includes(r))
-  if (mine.length) out.push(el('section', { class: 'sec rooms' }, el('div', { class: 'sec-h' }, el('span', { class: 'dot attention' }), '내 차례', el('span', { class: 'count' }, String(mine.length))), ...mine.map(roomRow)))
-  if (rest.length) out.push(el('section', { class: 'sec rooms' }, el('div', { class: 'sec-h' }, svg('bell', 'kind-ico'), mine.length ? '최신순' : '알림', el('span', { class: 'count' }, String(rest.length))), ...rest.map(roomRow)))
+  out.push(el('section', { class: 'sec rooms' }, el('div', { class: 'sec-h' }, svg('bell', 'kind-ico'), '알림', el('span', { class: 'count' }, String(list.length))), ...list.map(roomRow)))
   return out
 }
 
@@ -607,7 +641,7 @@ function renderRoom(id) {
   const goNow = () => act(goKey, () => go('row', { pc: row.pc, key: row.key }, row.orca ? orcaPid() : row.hostPid || 0))
   const sub = ai ? [row ? STATES.find((s) => s.id === row.state)?.label : '세션 목록에 없음', row?.sourceLabel || r?.meta?.source, multi() ? r?.meta?.pc : ''].filter(Boolean).join(' · ') : `알림 ${r?.count ?? notices.length}개`
   const head = el('div', { class: 'room-h' },
-    el('button', { class: 'icon-btn sm', title: '방 목록으로', 'aria-label': '방 목록으로', onclick: () => { state.room = null; render() } }, svg('back')),
+    el('button', { class: 'icon-btn sm', title: '방 목록으로', 'aria-label': '방 목록으로', onclick: goBack }, svg('back')),
     r ? roomIcon(r) : null,
     el('div', { class: 'body' }, el('div', { class: 'title' }, title), el('div', { class: 'meta' }, sub)),
     canGo ? el('button', { class: 'go-btn sm', title: row.orca ? 'Orca에서 이 세션으로 이동' : '원래 앱에서 열기', 'aria-label': '원래 앱에서 열기', onclick: goNow, disabled: state.busy.has(goKey) }, svg('go')) : null,
@@ -616,7 +650,7 @@ function renderRoom(id) {
       onclick: () => {
         if (state.leaving !== id) { state.leaving = id; render(); setTimeout(() => { if (state.leaving === id) { state.leaving = ''; render() } }, 4000); return }
         state.leaving = ''
-        act(leaveKey, async () => { const res = await api('POST', '/api/inbox/leave', { room: id }); state.room = null; await loadInbox(); return res })
+        act(leaveKey, async () => { const res = await api('POST', '/api/inbox/leave', { room: id }); state.room = null; state.fwd = []; await loadInbox(); return res })
       }
     }, svg('leave')))
 
@@ -966,9 +1000,11 @@ function render() {
   paintRefresh()
   renderStrip()
   document.body.classList.toggle('pinned', state.pinned)
-  // the pinned window shows 알림 above 작업 unless another tab was opened over them
+  // the pinned window shows 알림 above 작업 unless another tab was opened over them; an open session or room
+  // there takes the whole window too
   const view = state.pinned ? state.pinView || 'split' : state.tab
-  main.dataset.tab = view
+  const full = view !== 'split' ? '' : state.session ? 'session' : state.room ? 'room' : ''
+  main.dataset.tab = full === 'room' ? 'inbox' : full === 'session' ? 'work' : view
   const body = (tab) => {
     if (tab === 'settings') return renderSettings()   // does not need the board's data
     if (tab === 'inbox') return renderInbox()          // has its own data
@@ -985,17 +1021,20 @@ function render() {
   const focusKey = act?.dataset?.input, sel = focusKey ? [act.selectionStart, act.selectionEnd] : null
   const chatScroll = {}
   for (const c of main.querySelectorAll('.chat-list')) chatScroll[c.dataset.chat] = c.scrollHeight - c.scrollTop - c.clientHeight < 8 ? 'end' : c.scrollTop
-  const roomOpen = (state.tab === 'inbox' || view === 'split') && !!state.room
-  main.classList.toggle('split', view === 'split')
-  main.classList.toggle('fill', view === 'inbox' && roomOpen)
-  if (view === 'split') {
+  const roomOpen = view === 'inbox' && !!state.room
+  main.classList.toggle('split', view === 'split' && !full)
+  main.classList.toggle('fill', roomOpen || !!full)
+  if (full) {
+    main.removeAttribute('data-scroll')
+    main.replaceChildren(...(full === 'session' ? renderSession(state.session) : renderRoom(state.room)))
+  } else if (view === 'split') {
     main.style.setProperty('--split', `${Math.round((state.prefs.pinSplit || 0.55) * 1000) / 10}%`)
     const w = agentRows()
     const att = w.filter((a) => a.state === 'attention').length, work = w.filter((a) => a.state === 'working').length
     main.removeAttribute('data-scroll')
     main.replaceChildren(
-      el('div', { class: `pane top${roomOpen ? ' fill' : ''}`, 'data-scroll': roomOpen ? null : 'pane:inbox' },
-        roomOpen ? null : el('div', { class: 'pane-h inbox' }, svg('bell'), '알림', state.inbox.unread ? el('span', { class: 'badge' }, String(state.inbox.unread)) : null),
+      el('div', { class: 'pane top', 'data-scroll': 'pane:inbox' },
+        el('div', { class: 'pane-h inbox' }, svg('bell'), '알림', state.inbox.unread ? el('span', { class: 'badge' }, String(state.inbox.unread)) : null),
         ...body('inbox')),
       el('div', { class: 'divider', role: 'separator', 'aria-orientation': 'horizontal', title: '끌어서 위아래 크기 바꾸기', onpointerdown: startSplitDrag }),
       el('div', { class: 'pane bottom', 'data-scroll': 'pane:work' },
@@ -1041,22 +1080,51 @@ $('close').replaceChildren(svg('close'))
 $('close').hidden = !host
 $('close').addEventListener('click', () => tell({ type: 'hide' }))
 $('pin').addEventListener('click', () => tell({ type: 'pin', on: !state.pinned }))
-$('back').addEventListener('click', () => { state.pinView = null; render() })
+$('back').addEventListener('click', () => goBack())
 // the pinned window has no title bar: its header moves it (buttons and fields keep their clicks)
 document.querySelector('.top').addEventListener('pointerdown', (e) => {
   if (!state.pinned || e.button !== 0 || e.target.closest('button, select, input, textarea, a')) return
   e.preventDefault()
   tell({ type: 'drag' })
 })
-$('strip').addEventListener('click', () => { state.tab = 'usage'; void savePrefs({ tab: 'usage' }) })
+$('strip').addEventListener('click', () => { state.tab = 'usage'; state.fwd = []; void savePrefs({ tab: 'usage' }) })
 document.addEventListener('compositionstart', () => { state.composing = true })
 document.addEventListener('compositionend', () => { state.composing = false; if (state.renderLater) setTimeout(render, 0) })
 document.addEventListener('focusout', (e) => { if ((e.target?.tagName === 'SELECT' || e.target?.dataset?.setting) && state.renderLater) setTimeout(render, 0) })
-document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape') return
-  if (state.room && (state.pinned ? !state.pinView : state.tab === 'inbox')) { state.room = null; render(); return }   // out of a room first
-  if (state.pinned) { if (state.pinView) { state.pinView = null; render() }; return }   // the pinned window stays
+// ---------- back and forward ----------
+// Back (Esc, the ← buttons, the mouse's back button) leaves the innermost view: in the pinned window another
+// tab, then a session, then a room (the window itself stays); in the pop-up a room, then the board closes.
+// Forward (the mouse's forward button) goes back into what back left, step by step as in a browser;
+// opening anything else forgets it.
+function goBack() {
+  if (state.pinned) {
+    if (state.pinView) { state.fwd.push({ pinView: state.pinView }); state.pinView = null }
+    else if (state.session) { state.fwd.push({ session: state.session }); state.session = null }
+    else if (state.room) { state.fwd.push({ room: state.room }); state.room = null }
+    else return
+    render()
+    return
+  }
+  if (state.tab === 'inbox' && state.room) { state.fwd.push({ room: state.room }); state.room = null; render(); return }
+  state.fwd = []
   tell({ type: 'hide' })
+}
+function goForward() {
+  const v = state.fwd.pop()
+  if (!v) return
+  if (v.pinView) { state.pinView = v.pinView; if (v.pinView === 'settings') void loadSettings() }
+  else if (v.session) state.session = v.session
+  else if (v.room) { state.room = v.room; if (!state.notices.has(v.room)) void loadNotices(v.room) }
+  render()
+}
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') goBack() })
+// the mouse's side buttons (3 back, 4 forward): this page's back and forward, not the web view's page history
+for (const type of ['mousedown', 'auxclick']) document.addEventListener(type, (e) => { if (e.button === 3 || e.button === 4) e.preventDefault() })
+document.addEventListener('mouseup', (e) => {
+  if (e.button !== 3 && e.button !== 4) return
+  e.preventDefault()
+  if (e.button === 3) goBack()
+  else goForward()
 })
 host?.addEventListener('message', (e) => {
   if (e.data === 'shown') {
@@ -1067,14 +1135,16 @@ host?.addEventListener('message', (e) => {
     void sync(true)
     if (state.tab === 'settings') void loadSettings()
   }
-  else if (e.data === 'hidden') state.hidden = true
+  else if (e.data === 'hidden') { state.hidden = true; state.fwd = [] }
+  else if (e.data && e.data.type === 'nav') { if (e.data.dir === 'back') goBack(); else goForward() }   // the side buttons on the window's edge
   else if (e.data && e.data.type === 'screens') state.screens = { current: e.data.current, options: e.data.options || [] }
   else if (e.data && e.data.type === 'toast') { state.toast = { seconds: e.data.seconds, hold: !!e.data.hold, screen: e.data.screen, options: e.data.options || [] }; if (state.tab === 'settings' || state.pinView === 'settings') render() }
-  else if (e.data && e.data.type === 'mode') { state.pinned = !!e.data.pinned; if (!state.pinned) state.pinView = null; render() }
+  else if (e.data && e.data.type === 'mode') { state.pinned = !!e.data.pinned; if (!state.pinned) { state.pinView = null; state.session = null }; state.fwd = []; render() }
   else if (e.data && e.data.type === 'open') {
     // a pop-up was clicked: show its room (or the room list for a summary of several)
-    if (state.pinned) state.pinView = null
+    if (state.pinned) { state.pinView = null; state.session = null }
     else { state.tab = 'inbox'; void savePrefs({ tab: 'inbox' }) }
+    state.fwd = []
     state.room = e.data.room || null
     if (state.room) { if (!state.notices.has(state.room)) void loadNotices(state.room) }
     render()

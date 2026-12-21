@@ -12,7 +12,8 @@
 //   no pop-ups appear (it shows them itself); minimised, they do.
 // - The board itself is server.mjs's page (http://127.0.0.1:<port>/) in a WebView2. The page asks this
 //   host to bring a window forward ({type:"focus",pid}), to close ({type:"hide"}), to pin ({type:"pin",on}),
-//   to be moved ({type:"drag"}) or to open a link in the browser ({type:"url",url}).
+//   to be moved ({type:"drag"}) or to open a link in the browser ({type:"url",url}). The mouse's back and
+//   forward buttons pressed on the edge around the page are passed on to it ({type:"nav",dir}).
 // - Starts the server when it does not answer. Size is kept in %LOCALAPPDATA%\AgentBoard\window.json.
 //
 // Written for the C# 5 compiler that ships with Windows (csc.exe of .NET Framework); see build.ps1.
@@ -114,6 +115,7 @@ namespace AgentBoard
     class BoardForm : Form
     {
         const int WM_SYSCOMMAND = 0x0112, SC_MINIMIZE = 0xF020, SC_RESTORE = 0xF120, WM_NCHITTEST = 0x84, HTCLIENT = 1;
+        const int WM_NCLBUTTONDOWN = 0xA1, WM_GETMINMAXINFO = 0x24, WM_DPICHANGED = 0x02E0, WM_XBUTTONUP = 0x020C, WM_NCXBUTTONUP = 0x00AC;
         static readonly int TaskbarCreated = Native.RegisterWindowMessage("TaskbarButtonCreated");
 
         readonly Config cfg = Config.Load();
@@ -261,10 +263,11 @@ namespace AgentBoard
         }
 
         /// Edges to resize by: the pop-up stands on the taskbar (no bottom edge); the pinned window has all four.
+        /// 10 px wide (in the page's colour), set again when the window moves to a screen of another scale.
         void SetEdges()
         {
             float scale = DpiScale;
-            int e = (int)(6 * scale);
+            int e = (int)(10 * scale);
             Padding = new Padding(e, e, e, pinned ? e : 0);
         }
 
@@ -719,6 +722,32 @@ namespace AgentBoard
                 if (m.Result.ToInt32() == HTCLIENT) m.Result = (IntPtr)HitTest(PointToClient(Cursor.Position));
                 return;
             }
+            if (m.Msg == WM_NCLBUTTONDOWN)
+            {
+                // An edge pressed: Windows starts no sizing from it for a window without a sizing frame
+                // (WS_THICKFRAME), so ask for the sizing loop itself (SC_SIZE + WMSZ_LEFT..BOTTOMRIGHT = HTLEFT..HTBOTTOMRIGHT - 9).
+                int ht = m.WParam.ToInt32();
+                if (ht >= 10 && ht <= 17) { Native.SendMessage(Handle, WM_SYSCOMMAND, (IntPtr)(0xF000 + ht - 9), m.LParam); return; }
+            }
+            if (m.Msg == WM_GETMINMAXINFO)
+            {
+                // not smaller than 220 x 200 (at this screen's scale) when sized by hand
+                base.WndProc(ref m);
+                float s = Native.DpiOf(m.HWnd) / 96f;   // also sent while the window is being created
+                Marshal.WriteInt32(m.LParam, 24, (int)(220 * s));   // MINMAXINFO.ptMinTrackSize
+                Marshal.WriteInt32(m.LParam, 28, (int)(200 * s));
+                return;
+            }
+            if (m.Msg == WM_DPICHANGED) { base.WndProc(ref m); SetEdges(); return; }
+            if (m.Msg == WM_XBUTTONUP || m.Msg == WM_NCXBUTTONUP)
+            {
+                // the mouse's back / forward buttons on the edge around the page: the page's own back and forward
+                // (on the page itself the page gets them)
+                int button = (m.WParam.ToInt32() >> 16) & 0xFFFF;   // XBUTTON1 = back, XBUTTON2 = forward
+                if (webReady) { try { web.CoreWebView2.PostWebMessageAsJson(json.Serialize(new Dictionary<string, object> { { "type", "nav" }, { "dir", button == 1 ? "back" : "forward" } })); } catch { } }
+                m.Result = (IntPtr)1;
+                return;
+            }
             base.WndProc(ref m);
         }
 
@@ -744,7 +773,7 @@ namespace AgentBoard
             try
             {
                 var d = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(Path.Combine(Config.Dir, "window.json")));
-                return new Size(Math.Max(340, Convert.ToInt32(d["width"])), Math.Max(380, Convert.ToInt32(d["height"])));
+                return new Size(Math.Max(220, Convert.ToInt32(d["width"])), Math.Max(200, Convert.ToInt32(d["height"])));
             }
             catch
             {
@@ -782,7 +811,7 @@ namespace AgentBoard
                 object v;
                 pinned = d.TryGetValue("pinned", out v) && Convert.ToBoolean(v);
                 var p = d.TryGetValue("pin", out v) ? v as Dictionary<string, object> : null;
-                if (p != null) pinBounds = new Rectangle(Convert.ToInt32(p["x"]), Convert.ToInt32(p["y"]), Math.Max(260, Convert.ToInt32(p["w"])), Math.Max(300, Convert.ToInt32(p["h"])));
+                if (p != null) pinBounds = new Rectangle(Convert.ToInt32(p["x"]), Convert.ToInt32(p["y"]), Math.Max(220, Convert.ToInt32(p["w"])), Math.Max(200, Convert.ToInt32(p["h"])));
                 var t = d.TryGetValue("toast", out v) ? v as Dictionary<string, object> : null;
                 if (t != null)
                 {

@@ -367,8 +367,18 @@ main.split { display: flex; flex-direction: column; overflow: hidden; padding: 6
 .pane { min-height: 56px; overflow-y: auto; padding: 0 8px 8px; scrollbar-width: thin; }
 .pane.top { --c: var(--c-inbox); flex: 0 0 var(--split, 55%); }
 .pane.bottom { --c: var(--c-work); flex: 1 1 0; }
-.pane.fill { display: flex; flex-direction: column; overflow: hidden; padding: 0 8px 0; }
-.pane.fill .room { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin-bottom: 4px; }
+/* a 작업 session over the whole pinned window: the row under a back button, then its details; an Orca
+   session's conversation fills the rest with the input at the bottom */
+.session { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; padding: 6px 8px 8px; scrollbar-width: thin; }
+.session-h { flex: none; display: flex; align-items: center; gap: 2px; }
+.session-h > .icon-btn { flex: none; }
+.session-h > .row { flex: 1; min-width: 0; border-top: 0; padding-left: 6px; cursor: default; }
+.session-h > .row:hover { background: transparent; }
+.session-h > .note { flex: 1; }
+.session > .detail { flex: none; margin: 2px 0 8px; }
+.session > .detail dl { grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr); }
+.session > .chat { flex: 1; min-height: 160px; display: flex; flex-direction: column; margin: 0; }
+.session > .chat .chat-list { flex: 1; min-height: 0; max-height: none; }
 .pane-h { display: flex; align-items: center; gap: 6px; height: 24px; margin: 0 2px 4px; font-size: 12px; font-weight: 650; color: var(--muted-fg); }
 .pane-h svg { width: 14px; height: 14px; color: var(--c); }
 .pane-h .pill { height: 18px; font-size: 11px; padding: 0 6px; }
