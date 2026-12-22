@@ -27,7 +27,11 @@ const PUBLIC = path.join(ROOT, 'public');
 const PID_FILE = path.join(STATE, 'agent-board.pid');
 
 // ---------- single instance ----------
+// AGENT_BOARD_REPLACE=<pid>: the taskbar app got no answer from that copy for five minutes. It is ended only
+// when the pid file names it too, so another program holding the port is never touched.
 fs.mkdirSync(STATE, { recursive: true });
+const replace = Number(process.env.AGENT_BOARD_REPLACE) || 0;
+delete process.env.AGENT_BOARD_REPLACE;
 {
   let old = null;
   try { old = JSON.parse(fs.readFileSync(PID_FILE, 'utf8')); } catch { /* none */ }
@@ -35,7 +39,13 @@ fs.mkdirSync(STATE, { recursive: true });
     try {
       const r = await fetch(`http://127.0.0.1:${PORT}/api/ping`, { signal: AbortSignal.timeout(2000) });
       if (r.ok && (await r.json()).pid === old.pid) { console.log(`already running (pid ${old.pid})`); process.exit(0); }
-    } catch { /* not answering: take over */ }
+    } catch { /* not answering */ }
+  }
+  if (replace) {
+    if (old?.pid !== replace) { log(`not replacing pid ${replace}: the pid file names ${old?.pid ?? 'nobody'}`); process.exit(1); }
+    try { process.kill(replace); } catch { /* gone already */ }
+    for (let i = 0; i < 50 && pidAlive(replace); i++) await new Promise((r) => setTimeout(r, 200));
+    log(`replaced pid ${replace}: it had stopped answering`);
   }
 }
 // The pid file is written once this copy holds the port (server.listen below): a copy that cannot listen

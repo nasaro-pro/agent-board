@@ -6,6 +6,7 @@
 # Windows 11; Windows 10 may need it from Microsoft) and .NET Framework 4.6.2+.
 #   1. builds the taskbar app into %LOCALAPPDATA%\AgentBoard (tray\build.ps1)
 #   2. registers the "AgentBoard" scheduled task: starts it at logon (it starts the local server)
+#      and "AgentBoard-Watch": every 5 minutes, starts it again if it is gone or hangs (not after Quit)
 #   3. adds a Start menu shortcut "Agent Board"
 #   4. starts it now, keeps its tray icon always visible, and tries to pin it to the taskbar
 #      (Windows has no official way for a program to pin itself: if it does not stick, right-click
@@ -38,6 +39,12 @@ $action = New-ScheduledTaskAction -Execute $exe -Argument '--background'
 $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
 $pr = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 Register-ScheduledTask -TaskName 'AgentBoard' -Description 'agent-board: what every AI agent is doing, in the taskbar' -Action $action -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $user) -Settings $set -Principal $pr -Force | Out-Null
+
+Step 'scheduled task AgentBoard-Watch (every 5 minutes)'
+$watch = New-ScheduledTaskAction -Execute $exe -Argument '--watch'
+$every = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Minutes 5)
+$wset = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 3) -MultipleInstances IgnoreNew
+Register-ScheduledTask -TaskName 'AgentBoard-Watch' -Description 'agent-board: starts the taskbar app again when it is gone or hangs' -Action $watch -Trigger $every -Settings $wset -Principal $pr -Force | Out-Null
 
 # ---------- 3. Start menu ----------
 Step 'Start menu shortcut'

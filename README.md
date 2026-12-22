@@ -71,7 +71,7 @@ powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\agent-board\install.p
 설치 스크립트가 하는 일:
 
 1. 작업 표시줄 프로그램을 `%LOCALAPPDATA%\AgentBoard`에 빌드합니다.
-2. 로그온 때 시작하도록 작업 스케줄러에 `AgentBoard`를 등록합니다(로컬 서버 `127.0.0.1:47393`은 이 프로그램이 띄웁니다).
+2. 로그온 때 시작하도록 작업 스케줄러에 `AgentBoard`를 등록합니다(로컬 서버 `127.0.0.1:47393`은 이 프로그램이 띄웁니다). `AgentBoard-Watch`도 등록합니다. 5분마다 확인해서 프로그램이 꺼졌으면 다시 켜고, 멈췄으면 껐다 켭니다. 트레이 메뉴의 **끝내기**로 끄면 다음 로그온까지 켜지 않습니다.
 3. 시작 메뉴에 "Agent Board" 바로 가기를 만듭니다.
 4. 지금 실행하고, 트레이 아이콘을 시계 옆에 꺼내 두고, 작업 표시줄 고정을 시도합니다. Windows는 프로그램이 스스로 고정하는 공식 방법을 막아 두었습니다. 고정이 안 되면 작업 표시줄의 AgentBoard 버튼을 오른쪽 클릭 → **작업 표시줄에 고정**을 누르세요.
 
@@ -104,7 +104,7 @@ powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\agent-board\uninstall
 
 ### 문제 해결
 
-- 아이콘이 빨간 `!`: 서버가 응답하지 않는 상태입니다. `logs/agent-board.log`(허브가 있으면 허브의 `logs/`)를 보세요. 프로그램이 1분마다 서버를 다시 띄웁니다.
+- 아이콘이 빨간 `!`: 서버가 응답하지 않는 상태입니다. `logs/agent-board.log`(허브가 있으면 허브의 `logs/`)를 보세요. 서버가 꺼졌으면 프로그램이 다시 띄우고, 켜져 있는데 5분 동안 응답이 없으면 새 서버로 교체합니다.
 - 프로그램 로그: `%LOCALAPPDATA%\AgentBoard\tray.log`
 - 브라우저로 보기: <http://127.0.0.1:47393>
 - 포트 바꾸기: `install.ps1 -Port 47400`(서버는 `AGENT_BOARD_PORT` 환경 변수)
@@ -177,7 +177,7 @@ powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\agent-board\install.p
 The installer:
 
 1. builds the taskbar app into `%LOCALAPPDATA%\AgentBoard`;
-2. registers the `AgentBoard` scheduled task, which starts it at logon (the app starts the local server on `127.0.0.1:47393`);
+2. registers the `AgentBoard` scheduled task, which starts it at logon (the app starts the local server on `127.0.0.1:47393`), and `AgentBoard-Watch`, which checks every 5 minutes: it starts the app again when it is gone and restarts it when it hangs. After **끝내기** (Quit) in the tray menu it stays closed until the next logon;
 3. adds a Start menu shortcut;
 4. starts it, keeps its tray icon visible, and tries to pin it to the taskbar. Windows offers programs no official way to pin themselves: if it does not stick, right-click the AgentBoard button on the taskbar → **Pin to taskbar**.
 
@@ -207,11 +207,11 @@ Set `AGENT_BOARD_HUB` (or `AI_HUB_DIR`) to point elsewhere, or `AGENT_BOARD_HUB=
 powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\agent-board\uninstall.ps1"
 ```
 
-This stops the app and the server, removes the scheduled task and the shortcut, and restores the Claude status line commands it wrapped. It also deletes `%LOCALAPPDATA%\AgentBoard`. Unpin the taskbar button yourself.
+This stops the app and the server, removes the scheduled tasks and the shortcut, and restores the Claude status line commands it wrapped. It also deletes `%LOCALAPPDATA%\AgentBoard`. Unpin the taskbar button yourself.
 
 ### Troubleshooting
 
-- Red `!` on the icon: the server does not answer. See `logs/agent-board.log` (the hub's `logs/` with a hub). The app restarts the server every minute.
+- Red `!` on the icon: the server does not answer. See `logs/agent-board.log` (the hub's `logs/` with a hub). The app starts the server again when it is gone, and replaces one that has not answered for 5 minutes.
 - App log: `%LOCALAPPDATA%\AgentBoard\tray.log`. In a browser: <http://127.0.0.1:47393>.
 - Another port: `install.ps1 -Port 47400` (the server reads `AGENT_BOARD_PORT`).
 

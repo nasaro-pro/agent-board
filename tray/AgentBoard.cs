@@ -14,7 +14,10 @@
 //   host to bring a window forward ({type:"focus",pid}), to close ({type:"hide"}), to pin ({type:"pin",on}),
 //   to be moved ({type:"drag"}) or to open a link in the browser ({type:"url",url}). The mouse's back and
 //   forward buttons pressed on the edge around the page are passed on to it ({type:"nav",dir}).
-// - Starts the server when it does not answer. Size is kept in %LOCALAPPDATA%\AgentBoard\window.json.
+// - Starts the server when nothing listens on its port. One that listens but does not answer is given five
+//   minutes (a busy PC makes it slow), then replaced. Size is kept in %LOCALAPPDATA%\AgentBoard\window.json.
+// - "--watch" (the scheduled task AgentBoard-Watch, every five minutes) shows nothing: it starts the app again
+//   when it is gone, ends and starts it when its window hangs, and leaves it alone after 끝내기 (see Watch).
 //
 // Written for the C# 5 compiler that ships with Windows (csc.exe of .NET Framework); see build.ps1.
 using System;
@@ -45,6 +48,7 @@ namespace AgentBoard
         [STAThread]
         static void Main(string[] args)
         {
+            if (Array.IndexOf(args, "--watch") >= 0) { try { Watch.Run(); } catch (Exception ex) { Log("watch: " + ex.Message); } return; }
             bool background = Array.IndexOf(args, "--background") >= 0;
             bool created;
             using (var mutex = new Mutex(true, "Local\\AgentBoard.Tray", out created))
@@ -65,6 +69,7 @@ namespace AgentBoard
                 Application.ThreadException += delegate(object s, ThreadExceptionEventArgs e) { Log("ui error: " + e.Exception); };
                 AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e) { Log("fatal: " + e.ExceptionObject); };
                 Log("start" + (background ? " (background)" : ""));
+                Watch.ClearQuit();
                 Application.Run(new BoardForm(!background));
                 Log("exit");
             }
@@ -82,6 +87,81 @@ namespace AgentBoard
                 File.WriteAllLines(f, lines.ToArray(), Encoding.UTF8);
             }
             catch { }
+        }
+    }
+
+    /// The scheduled task AgentBoard-Watch runs "AgentBoard.exe --watch" every five minutes.
+    static class Watch
+    {
+        static string QuitFile { get { return Path.Combine(Config.Dir, "quit"); } }
+        static string RevivedFile { get { return Path.Combine(Config.Dir, "revived"); } }
+
+        /// 끝내기 was chosen: stay closed until the next start (logon, or by hand).
+        public static void MarkQuit() { try { File.WriteAllText(QuitFile, DateTime.Now.ToString("s")); } catch (Exception ex) { Program.Log("quit mark: " + ex.Message); } }
+        public static void ClearQuit() { try { File.Delete(QuitFile); } catch (Exception ex) { Program.Log("quit mark: " + ex.Message); } }
+
+        /// Why the watch started this copy ("gone" or "hung"), once; null for an ordinary start.
+        public static string TakeReason()
+        {
+            try
+            {
+                if (!File.Exists(RevivedFile)) return null;
+                bool fresh = (DateTime.Now - File.GetLastWriteTime(RevivedFile)).TotalMinutes < 5;
+                string why = File.ReadAllText(RevivedFile).Trim();
+                File.Delete(RevivedFile);
+                return fresh ? why : null;
+            }
+            catch { return null; }
+        }
+
+        public static void Run()
+        {
+            if (File.Exists(QuitFile) || JustLoggedOn()) return;
+            Mutex m;
+            bool running = Mutex.TryOpenExisting("Local\\AgentBoard.Tray", out m);
+            if (m != null) m.Dispose();
+            if (!running) { Start("gone"); return; }
+            int me, session;
+            using (var self = Process.GetCurrentProcess()) { me = self.Id; session = self.SessionId; }
+            foreach (var p in Process.GetProcessesByName("AgentBoard"))
+                using (p)
+                {
+                    if (p.Id == me || p.SessionId != session || !Native.IsHung(p.Id, 10000)) continue;
+                    Program.Log("watch: the window does not answer, ending pid " + p.Id);
+                    p.Kill();
+                    p.WaitForExit(15000);
+                    Start("hung");
+                    return;
+                }
+        }
+
+        /// The logon task starts the app by itself: stay out of its way for the first two minutes.
+        static bool JustLoggedOn()
+        {
+            int session;
+            using (var self = Process.GetCurrentProcess()) session = self.SessionId;
+            bool shell = false;
+            foreach (var p in Process.GetProcessesByName("explorer"))
+                using (p)
+                {
+                    try { if (p.SessionId == session && (DateTime.Now - p.StartTime).TotalMinutes >= 2) shell = true; } catch { }
+                }
+            return !shell;
+        }
+
+        /// Through the scheduled task AgentBoard, so the app does not belong to this short-lived run.
+        static void Start(string why)
+        {
+            File.WriteAllText(RevivedFile, why);
+            var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "schtasks.exe"), "/run /tn AgentBoard");
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            using (var p = Process.Start(psi))
+            {
+                bool ok = p.WaitForExit(30000) && p.ExitCode == 0;
+                Program.Log("watch: " + (why == "hung" ? "hung" : "not running") + (ok ? ", starting it again" : ", but the scheduled task AgentBoard did not start"));
+                if (!ok) File.Delete(RevivedFile);
+            }
         }
     }
 
@@ -128,6 +208,7 @@ namespace AgentBoard
         Size logicalSize;
         int screenPref;   // 0: the screen of the button pressed; n: the n-th screen from the left
         int seq = -1, failures;
+        DateTime silentSince = DateTime.MinValue, polledAt = DateTime.MinValue;   // the server has not answered since
         bool polling, webReady, openAtStart, exiting;
         string badge = "";
         IntPtr trayIconHandle = IntPtr.Zero, overlayHandle = IntPtr.Zero;
@@ -198,7 +279,7 @@ namespace AgentBoard
             };
             menu.Items.Add(screenMenu);
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("끝내기", null, delegate { exiting = true; tray.Visible = false; Application.Exit(); });
+            menu.Items.Add("끝내기", null, delegate { exiting = true; Watch.MarkQuit(); tray.Visible = false; Application.Exit(); });
             tray.ContextMenuStrip = menu;
 
             poll.Interval = 5000;
@@ -253,9 +334,11 @@ namespace AgentBoard
             SetEdges();
             Native.RoundCorners(Handle);
             InitTaskbar();
-            EnsureServer(false);
+            EnsureServer();
             poll.Start();
             Poll();
+            string revived = Watch.TakeReason();
+            if (revived != null) ShowToast(new ToastInfo { Title = "현황판을 다시 켰어요", Body = revived == "hung" ? "멈춰 있어서 껐다 켰어요" : "꺼져 있어서 다시 켰어요", Mark = "현" });
             try { await InitWeb(); } catch (Exception ex) { tray.ShowBalloonTip(8000, "에이전트 현황", "화면을 띄우지 못했어요 (WebView2): " + ex.Message, ToolTipIcon.Error); }
             // left pinned last time: back in its place (at logon without taking the keyboard from anyone)
             if (pinned) ShowPinned(openAtStart);
@@ -840,10 +923,19 @@ namespace AgentBoard
         }
 
         // ---------- server ----------
-        void EnsureServer(bool force)
+        /// Starts the server when nothing listens on its port. One that listens but stays silent is only slow
+        /// at first (a second copy could not take the port anyway): after five minutes a new copy replaces it.
+        void EnsureServer()
         {
-            if (!force && (DateTime.Now - startedServerAt).TotalSeconds < 60) return;
+            if ((DateTime.Now - startedServerAt).TotalSeconds < 60) return;
             if (cfg.Root.Length == 0 || !File.Exists(Path.Combine(cfg.Root, "server.mjs"))) return;
+            int owner = Native.PortOwner(cfg.Port);
+            if (owner != 0)
+            {
+                if (silentSince == DateTime.MinValue || (DateTime.Now - silentSince).TotalMinutes < 5) return;
+                Program.Log("server: no answer for 5 minutes, replacing pid " + owner);
+                silentSince = DateTime.MinValue;   // the new copy gets its own five minutes
+            }
             startedServerAt = DateTime.Now;
             try
             {
@@ -853,6 +945,7 @@ namespace AgentBoard
                 psi.WindowStyle = ProcessWindowStyle.Hidden;
                 psi.WorkingDirectory = cfg.Root;
                 psi.EnvironmentVariables["AGENT_BOARD_PORT"] = cfg.Port.ToString();
+                if (owner != 0) psi.EnvironmentVariables["AGENT_BOARD_REPLACE"] = owner.ToString();   // server.mjs checks it is its own before ending it
                 using (Process.Start(psi)) { }   // a second copy exits by itself when one already answers
             }
             catch { }
@@ -872,10 +965,13 @@ namespace AgentBoard
         {
             if (polling) return;
             polling = true;
+            if ((DateTime.Now - polledAt).TotalMinutes > 2) silentSince = DateTime.MinValue;   // the PC slept: count afresh
+            polledAt = DateTime.Now;
             try
             {
                 int since = seq;
                 string body = await Task.Run(() => Get("/api/tray?since=" + since));
+                silentSince = DateTime.MinValue;
                 var d = json.Deserialize<Dictionary<string, object>>(body);
                 failures = 0;
                 int working = Convert.ToInt32(d["working"]), attention = Convert.ToInt32(d["attention"]);
@@ -912,8 +1008,11 @@ namespace AgentBoard
             catch (Exception ex)
             {
                 failures++;
+                var we = ex as WebException;   // an error page is an answer too: only silence counts
+                if (we != null && we.Status != WebExceptionStatus.ProtocolError) { if (silentSince == DateTime.MinValue) silentSince = DateTime.Now; }
+                else silentSince = DateTime.MinValue;
                 if (failures == 2) Program.Log("status: " + ex.GetType().Name + ": " + ex.Message);
-                if (failures >= 2) { SetBadge("error"); EnsureServer(false); }
+                if (failures >= 2) { SetBadge("error"); EnsureServer(); }
             }
             finally { polling = false; }
         }
@@ -1518,6 +1617,61 @@ namespace AgentBoard
 
     static class Native
     {
+        /// The process listening on 127.0.0.1:port (or on every address), 0 when none does.
+        public static int PortOwner(int port)
+        {
+            int size = 0;
+            GetExtendedTcpTable(IntPtr.Zero, ref size, false, 2, 3, 0);   // AF_INET, TCP_TABLE_OWNER_PID_LISTENER
+            for (int tries = 0; tries < 3; tries++)
+            {
+                size += 1024;
+                IntPtr buf = Marshal.AllocHGlobal(size);
+                try
+                {
+                    uint r = GetExtendedTcpTable(buf, ref size, false, 2, 3, 0);
+                    if (r == 122) continue;   // it grew meanwhile
+                    if (r != 0) return 0;
+                    int rows = Marshal.ReadInt32(buf);
+                    for (int i = 0; i < rows; i++)
+                    {
+                        int at = 4 + i * 24;   // state, local address, local port (network order), remote address, remote port, pid
+                        uint addr = (uint)Marshal.ReadInt32(buf, at + 4);
+                        int p = (Marshal.ReadByte(buf, at + 8) << 8) | Marshal.ReadByte(buf, at + 9);
+                        if (p == port && (addr == 0x0100007F || addr == 0)) return Marshal.ReadInt32(buf, at + 20);
+                    }
+                    return 0;
+                }
+                finally { Marshal.FreeHGlobal(buf); }
+            }
+            return 0;
+        }
+        [DllImport("iphlpapi.dll")] static extern uint GetExtendedTcpTable(IntPtr table, ref int size, bool order, int family, int tableClass, uint reserved);
+
+        /// True when a window of that process leaves a message unanswered for this long.
+        public static bool IsHung(int pid, uint ms)
+        {
+            var windows = new List<IntPtr>();
+            EnumWindows(delegate(IntPtr h, IntPtr l)
+            {
+                uint owner;
+                GetWindowThreadProcessId(h, out owner);
+                var name = new StringBuilder(64);
+                if (owner == (uint)pid && GetClassName(h, name, name.Capacity) > 0 && name.ToString().StartsWith("WindowsForms10.Window")) windows.Add(h);
+                return true;
+            }, IntPtr.Zero);
+            foreach (IntPtr h in windows)
+            {
+                IntPtr r;
+                if (SendMessageTimeout(h, 0, IntPtr.Zero, IntPtr.Zero, 0, ms, out r) == IntPtr.Zero && IsWindow(h)) return true;
+            }
+            return false;
+        }
+        delegate bool EnumWindowsProc(IntPtr h, IntPtr l);
+        [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc f, IntPtr l);
+        [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder name, int max);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
+
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int RegisterWindowMessage(string name);
         [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr w, IntPtr l);
         [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr w, IntPtr l);

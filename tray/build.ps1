@@ -82,6 +82,10 @@ $w.Flush()
 $csc = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path $csc)) { throw ".NET Framework compiler not found: $csc" }
 $exe = Join-Path $out 'AgentBoard.exe'
+# AgentBoard-Watch would start the old app in the middle of the build and lock the file: off until it is built
+$watch = Get-ScheduledTask -TaskName 'AgentBoard-Watch' -ErrorAction SilentlyContinue | Where-Object { $_.State -ne 'Disabled' }
+if ($watch) { $watch | Disable-ScheduledTask | Out-Null }
+try {
 $running = @(Get-Process AgentBoard -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })
 $running | Stop-Process -Force
 $running | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue
@@ -97,6 +101,7 @@ $args = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage
 & $csc @args
 if ($LASTEXITCODE -ne 0) { throw "compile failed ($LASTEXITCODE)" }
 foreach ($f in $need) { Copy-Item (Join-Path $sdk $f) $out -Force }
+} finally { if ($watch) { Enable-ScheduledTask -TaskName 'AgentBoard-Watch' | Out-Null } }
 
 # ---------- 4. config ----------
 $node = (Get-Command node -ErrorAction SilentlyContinue).Source
