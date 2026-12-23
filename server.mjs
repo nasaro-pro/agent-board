@@ -15,7 +15,7 @@ import { ROOT, HUB, HOST, STATE, PORT } from './lib/paths.mjs';
 import { log, pidAlive, HttpError } from './lib/util.mjs';
 import { getLive, refresh, snapshot, automationRequest, startLive, sessionFiles } from './lib/live.mjs';
 import { observe, trayState, getPrefs, setPrefs } from './lib/events.mjs';
-import { rooms as inboxRooms, roomNotices, markRead, leave as leaveRoom, watchAutomations } from './lib/inbox.mjs';
+import { rooms as inboxRooms, roomNotices, markRead, markAllRead, leave as leaveRoom, watchAutomations } from './lib/inbox.mjs';
 import { recentMessages } from './lib/transcripts.mjs';
 import { createAsk, getAsk, answerAsk } from './lib/asks.mjs';
 import { showInOrca, reopenInOrca, sendToAgent, readAgent, startOrca } from './lib/orca.mjs';
@@ -210,6 +210,7 @@ const routes = {
   'GET /api/inbox': () => inboxRooms(),
   'GET /api/inbox/room': (q) => ({ room: s(q.get('id')), notices: roomNotices(s(q.get('id')), Math.min(2000, Number(q.get('limit')) || 300)) }),
   'POST /api/inbox/read': (b) => markRead(s(b.room)),
+  'POST /api/inbox/read-all': () => markAllRead(),
   'POST /api/inbox/leave': (b) => leaveRoom(s(b.room)),
   'POST /api/ask': (b) => createAsk(b),
   'GET /api/ask': (q) => getAsk(s(q.get('id'))),

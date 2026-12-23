@@ -12,7 +12,7 @@ Windows 작업 표시줄에서 **지금 어떤 AI 에이전트가 무엇을 하�
 - **색과 숫자 배지**: 주황이면 내 차례(승인이나 답을 기다림)가 그 개수만큼 있다는 뜻이고, 파랑이면 작업 중인 에이전트 수입니다. 모두 쉬면 회색, 로컬 서버가 응답하지 않으면 빨간 `!`입니다.
 - **알림 팝업**: 에이전트가 내 답을 기다리거나 작업을 끝낼 때, 직접 만든 예약 작업이나 위키 정리가 실패할 때, 스크립트가 `notify.mjs`로 글을 올릴 때 화면 구석에 작은 카드가 뜹니다(현황판이 직접 그리며 키보드를 빼앗지 않음, 기본 2초, 최대 3개 쌓임). 누르면 그 알림의 방이 열립니다. 설정 탭에서 표시 시간(1~10초)·마우스 올리면 유지·띄울 화면을 바꾸고, 카드를 끌어 옮기면 그 자리를 기억합니다('위치 처음대로'로 되돌림). 사이드바가 떠 있으면 팝업 없이 사이드바에만 보입니다.
 - **옆에 고정(사이드바)**: 📌를 누르면(또는 트레이 메뉴 '옆에 고정') 현황판이 늘 위에 떠 있는 긴 창이 됩니다. 위 칸은 알림, 아래 칸은 작업이고 가운데 경계를 끌어 나눕니다. 머리 부분을 끌어 옮기고 네 변과 모서리를 끌어 크기를 바꾸며(가장 작게 220×200), 자리와 고정 상태를 기억합니다(고정한 채 끄면 다음에도 고정으로 뜸). 알림 방이나 작업 칸의 세션을 누르면 사이드바 전체가 그 화면이 됩니다(Orca 세션은 위에 정보, 가운데 대화, 맨 아래 입력창). 위쪽 작은 버튼으로 앱·자동화·사용량·설정을 창 전체에 띄웁니다. ←·Esc·마우스 뒤로 버튼으로 한 단계씩 돌아오고, 앞으로 버튼으로 다시 들어갑니다.
-- **안 읽은 알림 숫자**: 아이콘 오른쪽 위에 빨간 원으로 보입니다(10개부터 `9+`).
+- **안 읽은 알림 숫자**: 아이콘 오른쪽 위에 빨간 원으로 보입니다(10개부터 `9+`). 현황판 맨 위 📌 왼쪽의 작은 ✓✓ 버튼을 누르면 쌓인 알림이 모두 읽음이 됩니다(기록과 방은 그대로).
 
 ### 현황판
 
@@ -135,7 +135,7 @@ See **what every AI agent is doing right now** from the Windows taskbar: Claude 
 - **Colour and count badge.** Amber with a number means that many agents wait for you (approval or an answer). Blue with a number counts the agents working. Grey means all rest, and a red `!` means the local server does not answer.
 - **Pop-ups** when an agent waits for you or finishes, when one of your scheduled tasks or the wiki ingest fails, and when a script posts with `notify.mjs`: a small card in a corner of the screen, drawn by the app without taking the keyboard (2 s by default, up to three stacked). Click one to open its room. The Settings tab sets how long (1–10 s), whether it stays under the pointer, and the screen; drag a card to move them all, and the place is kept (`위치 처음대로` puts it back). While the pinned window is shown there are no pop-ups.
 - **Pinned window.** The 📌 button (or the tray menu) turns the board into a tall window that stays on top: notices above, work below, the bar between them dragged to share the height. Move it by its header, size it by any edge or corner (down to 220×200); its place and the pinned state are kept, and a board left pinned comes back pinned. A notice room or a session under work opens over the whole window (an Orca session: details on top, the conversation in the middle, the input at the bottom). Small buttons on top show apps, automations, usage and settings over the whole window. ←, Esc and the mouse's back button go back a step; the forward button goes back in.
-- **Unread notices** as a red count at the icons' top right (`9+` from ten).
+- **Unread notices** as a red count at the icons' top right (`9+` from ten). The small ✓✓ button left of the 📌 marks them all read (the notices and rooms stay).
 
 ### The board
 

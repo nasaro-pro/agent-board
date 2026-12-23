@@ -94,6 +94,7 @@ const ICONS = {
   clock: ['M12 7v5l3 2', 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z'],
   book: ['M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z', 'M4 19V5'],
   bell: ['M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9', 'M10.3 21a1.94 1.94 0 0 0 3.4 0'],
+  readall: ['M2 12.5l5 5L17.5 7', 'M12 16.5l1 1L23 7.5'],
   pin: ['M12 17v5', 'M9 10.8V4h6v6.8l2.6 3.2H6.4z', 'M8 4h8'],
   back: ['M19 12H5', 'M11 18l-6-6 6-6'],
   chat: ['M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.9A8 8 0 1 1 21 12z'],
@@ -325,6 +326,8 @@ function renderHeader() {
       onclick: () => { if (id === 'inbox' && state.tab === 'inbox') state.room = null; state.tab = id; state.fwd = []; main.scrollTop = 0; if (id === 'settings') void loadSettings(); void savePrefs({ tab: id }) }
     }, svg(icon), label, n !== undefined && (state.data || id === 'inbox') ? el('span', { class: `n${id === 'work' && counts.att ? ' att' : ''}${id === 'inbox' ? ' unread' : ''}` }, n > 99 ? '99+' : String(n)) : null)
   }))
+
+  $('readall').disabled = !unread || state.busy.has('readall')
 
   // the pin, and in the pinned window the other tabs as small buttons (they open over both panes)
   const pin = $('pin')
@@ -1079,6 +1082,12 @@ $('refresh').addEventListener('click', () => sync(true))
 $('close').replaceChildren(svg('close'))
 $('close').hidden = !host
 $('close').addEventListener('click', () => tell({ type: 'hide' }))
+$('readall').replaceChildren(svg('readall'))
+$('readall').addEventListener('click', () => act('readall', async () => {
+  const r = await api('POST', '/api/inbox/read-all')
+  await loadInbox()
+  return r
+}))
 $('pin').addEventListener('click', () => tell({ type: 'pin', on: !state.pinned }))
 $('back').addEventListener('click', () => goBack())
 // the pinned window has no title bar: its header moves it (buttons and fields keep their clicks)
